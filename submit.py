@@ -5,12 +5,14 @@ README.md has the exit codes.
 """
 
 import base64
+import io
 import json
 import os
 import re
 import secrets
 import signal
 import sys
+import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -60,6 +62,8 @@ WAIT_ERRORS = {"board_offline", "board_missing", "queue_full"}
 TRANSIENT_ERRORS = {"key_set_unavailable", "account_lookup_failed", "internal_error"}
 
 CONTROL_CHARACTERS = re.compile("[\x00-\x08\x0b-\x1f\x7f]")
+ALL_BOARDS = "all"
+BOARD_SEPARATOR = re.compile(r"[\s,]+")
 
 
 class Ended(Exception):
@@ -106,9 +110,12 @@ def write_summary(text):
         summary.write(f"{text}\n")
 
 
-def send(method, url, credential, body=None, timeout_seconds=POLL_TIMEOUT_SECONDS):
-    """One request: the HTTP status and the JSON object of the answer."""
-    headers = {"Authorization": f"Bearer {credential}", "User-Agent": USER_AGENT}
+def send(method, url, credential=None, body=None, timeout_seconds=POLL_TIMEOUT_SECONDS):
+    """One request: the HTTP status and the JSON object of the answer. A request with no
+    credential sends no Authorization header."""
+    headers = {"User-Agent": USER_AGENT}
+    if credential is not None:
+        headers["Authorization"] = f"Bearer {credential}"
     if body is not None:
         headers["Content-Type"] = "application/octet-stream"
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
@@ -281,42 +288,156 @@ def junit_errors(junit):
     return sentences
 
 
-def report(job, answer, app, board, expected_exit):
-    """Prints and stores the result of a finished job. The exit code of the step."""
+def tbf_names_in(tab):
+    """The TBF names of a TAB: each member `<name>.tbf`, without `.tbf`."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tab)) as archive:
+            return {
+                member.name[: -len(".tbf")]
+                for member in archive.getmembers()
+                if member.isfile() and member.name.endswith(".tbf")
+            }
+    except tarfile.TarError as error:
+        raise Ended(WORKFLOW_INCORRECT, f"the TAB is not a tar archive: {error}") from error
+
+
+def boards_for(tab):
+    """Each board of the service that takes a TBF of `tab`, in the order of the status data."""
+    names = tbf_names_in(tab)
+    failures = 0
+    while True:
+        try:
+            status, answer = send("GET", f"{SERVICE_URL}/v1/status")
+            if status != 200:
+                raise Unavailable(f"HTTP {status}: {answer.get('message')}")
+            break
+        except Unavailable as failure:
+            failures += 1
+            if failures >= SUBMIT_ATTEMPTS:
+                raise Ended(
+                    SERVICE_NOT_AVAILABLE,
+                    f"the service gave no board list after {failures} attempts: {failure}",
+                ) from failure
+            say(f"status attempt {failures} failed: {failure}")
+            sleep(SUBMIT_RETRY_WAIT_SECONDS)
+    boards = []
+    for entry in answer.get("boards") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("board"), str):
+            continue
+        if any(name in names for name in entry.get("tbf_names") or []):
+            boards.append(entry["board"])
+    if not boards:
+        held = ", ".join(sorted(names)) or "no TBF"
+        raise Ended(
+            WORKFLOW_INCORRECT,
+            f"no board of the service takes a TBF of this TAB, which holds {held}",
+        )
+    return boards
+
+
+def board_list(text, tab):
+    """The boards of the input `board`, in order."""
+    if text.strip() == ALL_BOARDS:
+        return boards_for(tab)
+    boards = [name for name in BOARD_SEPARATOR.split(text) if name]
+    for name in boards:
+        if boards.count(name) > 1:
+            raise Ended(WORKFLOW_INCORRECT, f"the input `board` names {name} more than one time")
+    return boards
+
+
+def safe_name(text):
+    """A name for a directory and an artifact."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", text)
+
+
+def report(job, answer, board, expected_exit, directory, prefix):
+    """Prints and stores the result of a finished job. The exit code of the run, and the exit
+    code of the step for this board."""
     result = answer["result"]
     exit_code = result["exit_code"]
-    # With the board in the name, one TAB on two boards keeps two artifacts.
-    stem = re.sub(r"[^A-Za-z0-9._-]", "-", f"{Path(app).stem}-{board}")
-    directory = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / stem
     directory.mkdir(parents=True, exist_ok=True)
     log = base64.b64decode(result["log_base64"])
     (directory / "hilshare.log").write_bytes(log)
     (directory / "hilshare-results.xml").write_text(result["junit"], encoding="utf-8")
-    write_output("directory", directory)
-    write_output("artifact-name", f"hilshare-{stem}")
-    write_output("exit-code", exit_code)
 
     print_log(log)
     write_summary(result["summary"])
     write_summary(f"Job `{job['job_id'][:8]}`. [Service status]({SERVICE_URL}).")
     if exit_code == expected_exit:
-        say(f"the run ended at exit code {exit_code}, as expected")
+        say(f"{prefix}the run ended at exit code {exit_code}, as expected")
         if expected_exit != 0:
             write_summary(
                 f"\nThis run expected exit {expected_exit} and got it. "
                 "The red above is the fixture, not a regression."
             )
-        return 0
+        return exit_code, 0
     for sentence in junit_errors(result["junit"]):
-        annotate(sentence)
-    annotate(f"the run ended at exit code {exit_code} and expected {expected_exit}; {README_URL}")
-    return UNEXPECTED_PASS if exit_code == 0 else exit_code
+        annotate(f"{prefix}{sentence}")
+    annotate(
+        f"{prefix}the run ended at exit code {exit_code} and expected {expected_exit}; {README_URL}"
+    )
+    return exit_code, UNEXPECTED_PASS if exit_code == 0 else exit_code
 
 
-def run(app, board, expected_exit_text):
-    """The whole action. The exit code of the step."""
+def run_board(tab, board, expected_exit, directory, prefix, job_ids):
+    """One job on one board. The exit code of the run, and the exit code of the step for this
+    board."""
     deadline = monotonic() + WAIT_LIMIT_SECONDS
-    if not board:
+    job = submit(tab, board, deadline)
+    job_ids.append(job["job_id"])
+    write_output("job-id", ",".join(job_ids))
+    say(f"job {job['job_id'][:8]}: submitted to {board}")
+    try:
+        answer = follow(job, deadline)
+    except Cancelled:
+        cancel(job)
+        raise
+    state = answer.get("state")
+    if state == "host_lost":
+        raise Ended(HOST_LOST, f"the host of {board} lost job {job['job_id'][:8]}; run the job again")
+    if state != "finished":
+        raise Ended(JOB_ENDED_WITH_NO_RESULT, f"job {job['job_id'][:8]} is {state}, with no result")
+    try:
+        return report(job, answer, board, expected_exit, directory, prefix)
+    except (KeyError, TypeError, ValueError) as error:
+        raise Ended(SERVICE_NOT_AVAILABLE, f"the result is not valid: {error!r}") from error
+
+
+def run_boards(tab, app, boards, expected_exit, codes):
+    """Each board in turn. The exit code of the step: that of the first board, in list order,
+    that did not give `expected-exit`."""
+    parent = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-boards")
+    step_codes = {}
+    job_ids = []
+    for board in boards:
+        directory = parent / safe_name(f"{Path(app).stem}-{board}")
+        try:
+            codes[board], step_codes[board] = run_board(
+                tab, board, expected_exit, directory, f"{board}: ", job_ids
+            )
+        except Cancelled:
+            codes[board] = JOB_ENDED_WITH_NO_RESULT
+            raise
+        except Ended as ended:
+            codes[board] = step_codes[board] = ended.code
+            annotate(f"{board}: {ended.sentence}")
+            write_summary(
+                f"### HILShare — {board} — NOT RUN\n\n{ended.sentence}\n\n"
+                f"Exit code {ended.code}. [The exit codes]({README_URL})."
+            )
+    if parent.exists():
+        write_output("directory", parent)
+        write_output("artifact-name", f"hilshare-{parent.name}")
+    first = next((board for board in boards if step_codes[board] != 0), None)
+    write_output("exit-code", codes[boards[0] if first is None else first])
+    return 0 if first is None else step_codes[first]
+
+
+def run(app, board_text, expected_exit_text, codes):
+    """The whole action. The exit code of the step. `codes` gets the exit code of each board
+    that the step tried."""
+    if not board_text.strip():
         raise Ended(WORKFLOW_INCORRECT, "the input `board` is empty")
     if not re.fullmatch("[0-9]+", expected_exit_text) or (
         int(expected_exit_text) > HIGHEST_HARNESS_CODE
@@ -327,39 +448,43 @@ def run(app, board, expected_exit_text):
         tab = Path(app).read_bytes()
     except OSError as error:
         raise Ended(WORKFLOW_INCORRECT, f"the TAB cannot be read: {error}") from error
+    boards = board_list(board_text, tab)
+    if len(boards) > 1:
+        return run_boards(tab, app, boards, expected_exit, codes)
 
-    job = submit(tab, board, deadline)
-    write_output("job-id", job["job_id"])
-    say(f"job {job['job_id'][:8]}: submitted to {board}")
+    board = boards[0]
+    directory = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-{board}")
     try:
-        answer = follow(job, deadline)
+        exit_code, step_code = run_board(tab, board, expected_exit, directory, "", [])
     except Cancelled:
-        cancel(job)
-        raise Ended(JOB_ENDED_WITH_NO_RESULT, "the workflow was cancelled") from None
-    state = answer.get("state")
-    if state == "host_lost":
-        raise Ended(HOST_LOST, f"the host of {board} lost job {job['job_id'][:8]}; run the job again")
-    if state != "finished":
-        raise Ended(JOB_ENDED_WITH_NO_RESULT, f"job {job['job_id'][:8]} is {state}, with no result")
-    try:
-        return report(job, answer, app, board, expected_exit)
-    except (KeyError, TypeError, ValueError) as error:
-        raise Ended(SERVICE_NOT_AVAILABLE, f"the result is not valid: {error!r}") from error
+        codes[board] = JOB_ENDED_WITH_NO_RESULT
+        raise
+    except Ended as ended:
+        codes[board] = ended.code
+        raise
+    codes[board] = exit_code
+    write_output("directory", directory)
+    write_output("artifact-name", f"hilshare-{directory.name}")
+    write_output("exit-code", exit_code)
+    return step_code
 
 
 def act():
     """Runs the action from its environment. The exit code of the step."""
-    board = os.environ["BOARD"]
+    board_text = os.environ["BOARD"]
+    codes = {}
     try:
-        return run(os.environ["APP"], board, os.environ["EXPECTED_EXIT"])
+        return run(os.environ["APP"], board_text, os.environ["EXPECTED_EXIT"], codes)
     except Cancelled:
         ended = Ended(JOB_ENDED_WITH_NO_RESULT, "the workflow was cancelled")
     except Ended as error:
         ended = error
+    finally:
+        write_output("exit-codes", json.dumps(codes, separators=(",", ":")))
     annotate(ended.sentence)
     write_output("exit-code", ended.code)
     write_summary(
-        f"### HILShare — {board} — NOT RUN\n\n{ended.sentence}\n\n"
+        f"### HILShare — {board_text} — NOT RUN\n\n{ended.sentence}\n\n"
         f"Exit code {ended.code}. [The exit codes]({README_URL})."
     )
     return ended.code

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -51,6 +52,30 @@ def ended(state):
 
 def refusal(status, error, message="a sentence"):
     return (status, {"error": error, "message": message})
+
+
+STATUS = (
+    200,
+    {
+        "version": 1,
+        "boards": [
+            {"board": "nucleo-f411re", "tbf_names": ["cortex-m4"]},
+            {"board": "raspberry-pi-pico-2", "tbf_names": ["cortex-m4.0x10040080.0x20008000", "cortex-m4"]},
+            {"board": "xiao-esp32c3", "tbf_names": ["rv32imc.0x42100080.0x3FCA0000"]},
+        ],
+    },
+)
+
+
+def tab_with(*names):
+    """A TAB with one member of three bytes for each name."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name in names:
+            information = tarfile.TarInfo(name)
+            information.size = 3
+            archive.addfile(information, io.BytesIO(b"tbf"))
+    return buffer.getvalue()
 
 
 class Clock:
@@ -400,6 +425,116 @@ class SubmitTests(unittest.TestCase):
         Path(os.environ["APP"]).write_bytes(b"tab")
         self.run_main()
         self.assertEqual(self.outputs()["artifact-name"], "hilshare-my-app-v1-nucleo-f411re")
+
+
+    def test_one_board_gives_exit_codes_with_one_key(self):
+        self.start([ACCEPTED, finished(0)])
+        self.assertEqual(self.run_main(), 0)
+        outputs = self.outputs()
+        self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0}')
+        self.assertEqual(outputs["artifact-name"], "hilshare-my-app-nucleo-f411re")
+
+    def test_a_list_runs_each_board_in_order(self):
+        self.start([ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re, xiao-esp32c3"}):
+            self.assertEqual(self.run_main(), 0)
+        self.assertEqual(
+            [request[1] for request in self.service.requests if request[0] == "POST"],
+            ["/v1/jobs?board=nucleo-f411re", "/v1/jobs?board=xiao-esp32c3"],
+        )
+        outputs = self.outputs()
+        self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0,"xiao-esp32c3":0}')
+        self.assertEqual(outputs["exit-code"], "0")
+        self.assertEqual(outputs["job-id"], f"{JOB_ID},{JOB_ID}")
+        self.assertEqual(outputs["artifact-name"], "hilshare-my-app-boards")
+        directory = Path(outputs["directory"])
+        self.assertTrue((directory / "my-app-nucleo-f411re" / "hilshare.log").exists())
+        self.assertTrue((directory / "my-app-xiao-esp32c3" / "hilshare.log").exists())
+
+    def test_white_space_also_separates_boards(self):
+        self.start([ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re\nxiao-esp32c3"}):
+            self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.outputs()["exit-codes"], '{"nucleo-f411re":0,"xiao-esp32c3":0}')
+
+    def test_a_failed_board_does_not_stop_the_next_board(self):
+        self.start([ACCEPTED, finished(1, FAIL_JUNIT), ACCEPTED, finished(0)])
+        with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re, xiao-esp32c3"}):
+            self.assertEqual(self.run_main(), 1)
+        outputs = self.outputs()
+        self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":1,"xiao-esp32c3":0}')
+        self.assertEqual(outputs["exit-code"], "1")
+        self.assertIn("::error::nucleo-f411re: crc32: the app reported status=FAIL\n", self.stdout)
+
+    def test_the_first_board_that_missed_gives_the_exit_code(self):
+        self.start([ACCEPTED, finished(0), ACCEPTED, finished(9, FAIL_JUNIT)])
+        with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re, raspberry-pi-pico-2"}):
+            self.assertEqual(self.run_main(), 9)
+        self.assertEqual(self.outputs()["exit-code"], "9")
+
+    def test_an_unexpected_pass_on_each_board_gives_28_and_the_exit_code_0(self):
+        self.start([ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        with mock.patch.dict(
+            os.environ, {"BOARD": "nucleo-f411re, raspberry-pi-pico-2", "EXPECTED_EXIT": "1"}
+        ):
+            self.assertEqual(self.run_main(), submit.UNEXPECTED_PASS)
+        outputs = self.outputs()
+        self.assertEqual(outputs["exit-code"], "0")
+        self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0,"raspberry-pi-pico-2":0}')
+
+    def test_a_refused_board_gives_its_code_and_the_next_board_runs(self):
+        self.start([refusal(404, "board_unknown"), ACCEPTED, finished(0)])
+        with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411r, nucleo-f411re"}):
+            self.assertEqual(self.run_main(), submit.REFUSED)
+        outputs = self.outputs()
+        self.assertEqual(outputs["exit-codes"], '{"nucleo-f411r":22,"nucleo-f411re":0}')
+        self.assertEqual(outputs["exit-code"], "22")
+        self.assertIn("### HILShare — nucleo-f411r — NOT RUN", self.summary())
+
+    def test_a_board_named_two_times_is_a_workflow_error(self):
+        self.start([])
+        with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re nucleo-f411re"}):
+            self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
+        self.assertEqual(self.service.requests, [])
+        self.assertEqual(self.outputs()["exit-codes"], "{}")
+
+    def test_all_runs_each_board_that_takes_a_tbf_of_the_tab(self):
+        self.start([STATUS, ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        self.app.write_bytes(tab_with("cortex-m4.tbf", "metadata.toml"))
+        with mock.patch.dict(os.environ, {"BOARD": "all"}):
+            self.assertEqual(self.run_main(), 0)
+        self.assertEqual(
+            self.service.requests,
+            [
+                ("GET", "/v1/status", None),
+                ("POST", "/v1/jobs?board=nucleo-f411re", "Bearer token-1"),
+                ("GET", f"/v1/jobs/{JOB_ID}", f"Bearer {JOB_TOKEN}"),
+                ("POST", "/v1/jobs?board=raspberry-pi-pico-2", "Bearer token-2"),
+                ("GET", f"/v1/jobs/{JOB_ID}", f"Bearer {JOB_TOKEN}"),
+            ],
+        )
+
+    def test_all_with_no_board_for_the_tab_is_a_workflow_error(self):
+        self.start([STATUS])
+        self.app.write_bytes(tab_with("cortex-m0.tbf"))
+        with mock.patch.dict(os.environ, {"BOARD": "all"}):
+            self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
+        self.assertIn("which holds cortex-m0", self.stdout)
+
+    def test_all_with_a_file_that_is_not_a_tar_archive_is_a_workflow_error(self):
+        self.start([])
+        with mock.patch.dict(os.environ, {"BOARD": "all"}):
+            self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
+        self.assertIn("the TAB is not a tar archive", self.stdout)
+        self.assertEqual(self.service.requests, [])
+
+    def test_all_waits_for_the_status_data(self):
+        self.start([refusal(503, "status_not_ready"), STATUS, ACCEPTED, finished(0)])
+        self.app.write_bytes(tab_with("rv32imc.0x42100080.0x3FCA0000.tbf"))
+        with mock.patch.dict(os.environ, {"BOARD": "all"}):
+            self.assertEqual(self.run_main(), 0)
+        self.assertIn(submit.SUBMIT_RETRY_WAIT_SECONDS, self.clock.sleeps)
+        self.assertEqual(self.outputs()["exit-codes"], '{"xiao-esp32c3":0}')
 
 
 if __name__ == "__main__":
