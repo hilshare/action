@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 8. This document specifies the app file that HILShare accepts, the lines that a board
+Version 10. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -12,35 +12,40 @@ of a check.
 ## The app file
 
 HILShare takes a TAB. A TAB is a tar archive that elf2tab writes. It holds one TBF for each
-architecture of the app. HILShare installs the TBF of the architecture of the board, for
-example `cortex-m4.tbf`.
+architecture of the app. The board definition gives a sequence of TBF names, and HILShare
+installs the first one that the TAB holds. For example, the Raspberry Pi Pico 2 takes
+`cortex-m4.0x10040080.0x20008000.tbf`, and if the TAB does not hold it, `cortex-m4.tbf`.
 
 Before HILShare looks for the board, it checks the TBF against the board definition. If a
 check fails, the run ends at exit code 2 with a sentence that names the correction, and
 HILShare does not install the app. `hilshare preflight --board <board> <app.tab>` does the same
 checks with no board.
 
-| Check | Value on the Nucleo-F411RE |
-|---|---|
-| The TAB holds `<architecture>.tbf` | `cortex-m4.tbf` |
-| The TBF header is version 2 | |
-| The header size is 16 bytes or more, and not more than the TBF | |
-| The header checksum is correct | |
-| `total_size` is the length of the TBF | |
-| Each header entry fits in the header, and a known entry has its correct length | |
-| `total_size` fits in the app flash | 262144 bytes |
-| The `enabled` flag is set | |
-| The header has a Main entry or a Program entry | |
-| A kernel version entry has the major version of the kernel, and a minor version that is not above that of the kernel | Tock 2.3 |
-| A fixed flash address is the app flash start plus the header size plus the protected trailer | `0x08040000` plus those sizes |
-| A fixed RAM address is inside the app RAM | `0x20004000` to `0x20020000` |
-| `minimum_ram_size` fits in the process block at the RAM address of the app | Refer to "The RAM of an app" |
+| Check | Value on the Nucleo-F411RE | Value on the XIAO ESP32-C3 | Value on the Raspberry Pi Pico 2 |
+|---|---|---|---|
+| The TAB holds a TBF of the board | `cortex-m4.tbf` | `rv32imc.0x42100080.0x3FCA0000.tbf` | `cortex-m4.0x10040080.0x20008000.tbf`, else `cortex-m4.tbf` |
+| The TBF header is version 2 | | | |
+| The header size is 16 bytes or more, and not more than the TBF | | | |
+| The header checksum is correct | | | |
+| `total_size` is the length of the TBF | | | |
+| Each header entry fits in the header, and a known entry has its correct length | | | |
+| `total_size` fits in the app flash | 262144 bytes | 524288 bytes | 524288 bytes |
+| The `enabled` flag is set | | | |
+| The header has a Main entry or a Program entry | | | |
+| A kernel version entry has the major version of the kernel, and a minor version that is not above that of the kernel | Tock 2.3 | Tock 2.3 | Tock 2.3 |
+| A fixed flash address is the app flash start plus the header size plus the protected trailer | `0x08040000` plus those sizes | `0x42100000` plus those sizes | `0x10040000` plus those sizes |
+| A fixed RAM address is inside the app RAM | `0x20004000` to `0x20020000` | `0x3FCA0000` to `0x3FCDEE00` | `0x20008000` to `0x20082000` |
+| `minimum_ram_size` fits in the process block at the RAM address of the app | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" |
 
 The Program entry, if present, gives `minimum_ram_size` and the protected trailer. If it is
 not present, the Main entry gives them. A TBF with no kernel version entry or no fixed
 addresses entry is not checked for that entry. Apps from libtock-rs have the fixed addresses
 entry. Cortex-M apps from libtock-c are position-independent and do not. RISC-V apps from
 libtock-c have fixed addresses.
+
+A position-independent `cortex-m4.tbf` runs on the Nucleo-F411RE and on the Raspberry Pi
+Pico 2: the Cortex-M33 of the RP2350 runs ARMv7E-M code. A libtock-rs `cortex-m4.tbf` for the
+Nucleo-F411RE has the fixed flash address of that board, so preflight refuses it on the Pico 2.
 
 The Tock loader does not start a TBF that fails one of these checks. Without the checks, such
 a run uses an install and ends at exit code 5.
@@ -60,6 +65,15 @@ process, and `minimum_ram_size` must fit in the remainder.
 | No fixed address | 64 KB | 64408 bytes |
 
 HILShare accepts each other address that can start a block that holds the app.
+
+On the XIAO ESP32-C3, the PMP gives a process a block that starts at any multiple of 4 bytes
+and ends at `0x3FCDEE00`. The kernel takes 1088 bytes of the block, and `minimum_ram_size` must
+fit in the remainder. An app linked at `0x3FCA0000` has 256448 bytes.
+
+On the Raspberry Pi Pico 2, the ARMv8-M MPU gives a process a block that starts at any
+multiple of 32 bytes, has a size that is a multiple of 32 bytes, and ends at `0x20082000`. The
+kernel takes 1160 bytes of the block, and `minimum_ram_size` must fit in the remainder. An app
+linked at `0x20008000` has 498552 bytes.
 
 ## The structure of a run
 
@@ -142,7 +156,8 @@ Each `<statistics>` value is in bytes, unless the field is a count:
 | `syscalls` | The number of system calls |
 | `timeslices` | The number of times that the app used its full timeslice |
 
-On the Nucleo-F411RE, the `reason` of `HILSHARE_KERNEL_APP_FAULT` is one of these values. A
+On the Nucleo-F411RE and the Raspberry Pi Pico 2, the kernel reads CFSR, and the `reason` of
+`HILSHARE_KERNEL_APP_FAULT` is one of these values. A
 board with another memory protection unit adds its own values.
 
 - `mpu_data`
@@ -152,9 +167,28 @@ board with another memory protection unit adds its own values.
 - `usage`
 - `hard`
 
+On the Raspberry Pi Pico 2, the kernel turns off the FPU (CP10 and CP11 in `CPACR`), and an
+FPU instruction in an app faults with `reason=usage`. The kernel does not save the FPU
+registers on either Arm board, so an app is soft-float.
+
+On the XIAO ESP32-C3, the kernel reads `mcause`, and `reason` is one of these values:
+
+| `reason` | `mcause` |
+|---|---|
+| `pmp_instruction` | 1, an instruction access fault |
+| `pmp_load` | 5, a load access fault |
+| `pmp_store` | 7, a store or AMO access fault |
+| `misaligned` | 0, 4 or 6, a misaligned address |
+| `illegal_instruction` | 2, an illegal instruction |
+| `breakpoint` | 3, a breakpoint |
+| `exception` | Any other value |
+
 `addr` is the data address of the fault. It is present when the core latched an address.
 `pc` is the instruction address of the fault. It is present when the stack of the app held
 a readable exception frame.
+
+On the XIAO ESP32-C3, `addr` is `mtval`. It is present for `pmp_instruction`, `pmp_load`,
+`pmp_store` and `misaligned`. `pc` is `mepc`, and it is present on each fault.
 
 The `reason` of `HILSHARE_KERNEL_APP_NOT_LOADED` is one of these values:
 
@@ -207,6 +241,13 @@ On the Nucleo-F411RE, TIM2 counts the ticks at 16000 hertz, so the count wraps a
 approximately 74 hours. A probe reset halts the core for approximately 24 ms. TIM2 counts
 through the halt and the cycle counter does not, so an app that compares the two must wait
 100 ms after the reset.
+
+On the XIAO ESP32-C3, TIMG0 counts the ticks at 20000000 hertz, so the count wraps after
+approximately 215 seconds.
+
+On the Raspberry Pi Pico 2, TIMER0 counts the ticks at 1000000 hertz, so the count wraps after
+approximately 71.6 minutes. TIMER0 stops while the debugger halts the core (`DBGPAUSE`), as
+the cycle counter does.
 
 ## App markers
 
@@ -265,6 +306,14 @@ Do not time a section that sleeps with `cycles`. The CPU sleeps in `WFI`, and
 `DBGMCU_CR.DBG_SLEEP` controls whether `CYCCNT` counts in `WFI`. The debug probe sets that
 bit, and the kernel does not control it. Time a section that sleeps with the ticks of the
 alarm driver.
+
+On the XIAO ESP32-C3, the cycle counter is `mpccr` (CSR `0x7E2`). It has 32 bits, so it wraps
+after approximately 26.8 seconds at 160 MHz. The core runs code from flash through a cache, so
+the first pass of a section includes the cache fill.
+
+On the Raspberry Pi Pico 2, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so it
+wraps after approximately 28.6 seconds at 150 MHz. The core runs code from QSPI flash through
+the XIP cache, so the first pass of a section includes the cache fill.
 
 `SKIP` shows that the app did not run that check. It is not a failure. The verdict comes
 from `HILSHARE_RESULT` only. HILShare does not count the check statuses to get the verdict.

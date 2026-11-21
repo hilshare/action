@@ -5,8 +5,8 @@ Kathail operates the service. A submission of a job accepts these terms.
 
 ## The service
 
-- The service is free, and it has no warranty. It runs on one board on one host, and it can stop at
-  any time.
+- The service is free, and it has no warranty. It runs on three boards on one host, and it can stop
+  at any time.
 - A result is advisory. Do not use a result as the only check on code that can cause harm.
 - The operator can refuse any job and any account, with no notice.
 - The operator is not liable for a loss that comes from the service or from a result.

@@ -9,9 +9,18 @@ The app decides pass or fail. [SPECS.md](SPECS.md) gives the lines that an app m
 [Rust template](https://github.com/hilshare/template-rust) and the
 [C++ template](https://github.com/hilshare/template-cpp) are the fastest way to start.
 
-The board today is an ST Nucleo-F411RE: a Cortex-M4F core at 100 MHz, with a HILShare Tock kernel.
-Each run is an unprivileged Tock process. The
-[status page](https://hilshare.anmolkathail.workers.dev) shows the board and the queue.
+The boards are an ST Nucleo-F411RE, a Raspberry Pi Pico 2 and a Seeed Studio XIAO ESP32-C3, each
+with a HILShare Tock kernel. Each run is an unprivileged Tock process. The
+[status page](https://hilshare.anmolkathail.workers.dev) shows the boards and the queue.
+
+| Board | Core | TBF names, in order |
+|---|---|---|
+| `nucleo-f411re` | Cortex-M4F at 100 MHz | `cortex-m4` |
+| `raspberry-pi-pico-2` | Cortex-M33 at 150 MHz | `cortex-m4.0x10040080.0x20008000`, then `cortex-m4` |
+| `xiao-esp32c3` | RV32IMC at 160 MHz | `rv32imc.0x42100080.0x3FCA0000` |
+
+A run installs the first TBF of the list that the TAB holds. A position-independent `cortex-m4.tbf`
+of libtock-c thus runs on the Nucleo-F411RE and on the Raspberry Pi Pico 2.
 
 A run tests code that computes. The kernel gives an app a console, a cycle counter, the clock rate
 and an alarm. An app cannot use a peripheral, an interrupt or a register of the core, so a driver, an
@@ -30,6 +39,14 @@ steps:
       app: target/tab/my-app.tab
       board: nucleo-f411re
 ```
+
+To run on more than one board, give a list. The jobs run one after the other:
+
+```yaml
+      board: nucleo-f411re, raspberry-pi-pico-2, xiao-esp32c3
+```
+
+`board: all` runs on each board that takes a TBF of the TAB.
 
 The job needs `id-token: write`. The service identifies your account with the OIDC token of the job.
 If your organization limits actions, it must allow `hilshare/action`.
@@ -70,23 +87,27 @@ A required check goes red when the board is offline, and that stops each merge. 
 | Input | Required | Description |
 |---|---|---|
 | `app` | yes | The path of the TAB |
-| `board` | yes | The board, for example `nucleo-f411re` |
+| `board` | yes | The board, for example `nucleo-f411re`. A list, separated by commas or white space, runs on each board in turn. `all` runs on each board that takes a TBF of the TAB |
 | `expected-exit` | no | The exit code that the run must give, from 0 to 11. The default is 0. Set it to 1 or 9 for an app that must fail or fault |
 
 ## Outputs
 
 | Output | Description |
 |---|---|
-| `exit-code` | The exit code of the run, or the exit code of the action |
-| `job-id` | The ID of the job. It is empty if the service accepted no job |
+| `exit-code` | The exit code of the run, or the exit code of the action. With more than one board, the code of the first board, in list order, that did not give `expected-exit` |
+| `exit-codes` | A JSON object of each board that the step tried and its exit code, for example `{"nucleo-f411re":0,"xiao-esp32c3":1}` |
+| `job-id` | The ID of the job. It is empty if the service accepted no job. With more than one board, the IDs in the order of the boards, separated by commas |
 
-The step summary shows the checks and the kernel statistics. The artifact
-`hilshare-<TAB name>-<board>` holds the log of the board and the JUnit file for 7 days.
+The step summary shows the checks and the kernel statistics of each board. For one board, the
+artifact `hilshare-<TAB name>-<board>` holds the log of the board and the JUnit file for 7 days.
+For more than one board, the artifact `hilshare-<TAB name>-boards` holds one directory for each
+board.
 
 ## Exit codes
 
 If the run gives `expected-exit`, the step exits 0. In all other cases, the step exits with one of
-these codes:
+these codes. With more than one board, each board runs, and the step exits with the code of the
+first board, in list order, that did not give `expected-exit`.
 
 | Code | Description |
 |---|---|
@@ -108,9 +129,9 @@ these codes:
 | 24 | The job did not reach the board in 60 minutes |
 | 25 | The job ended with no result: it expired, or it was cancelled |
 | 26 | The service did not answer |
-| 27 | The workflow is incorrect: no `id-token: write`, no TAB, an empty `board`, an incorrect `expected-exit`, or no `python3` on the runner |
+| 27 | The workflow is incorrect: no `id-token: write`, no TAB, an empty `board`, a board named two times, an incorrect `expected-exit`, or no `python3` on the runner. With `all`: a file that is not a TAB, or a TAB with no TBF of a board |
 | 28 | The run gave 0, and `expected-exit` is not 0 |
-| 29 | The owner used its 20 runs of the day |
+| 29 | The owner used its 60 runs of the day |
 
 ## Limits
 
@@ -120,9 +141,9 @@ these codes:
 | A run | 10 s from the boot line to the exit line, with 3 attempts for an app that prints nothing |
 | Log, JUnit file, summary | 1 MiB each. Above this limit, the service keeps the first part of the file, and a line in the file says so. The exit code does not change |
 | Jobs of one owner | 1 in the queue or on the board. The action waits and submits again |
-| Runs of one owner | 20 in a day, from 00:00 UTC, for all repositories of the owner. A job that does not start uses no run |
+| Runs of one owner | 60 in a day, from 00:00 UTC, for all repositories of the owner. Each board of a step is one run. A job that does not start uses no run |
 | Age of the owner account | 30 days |
-| The wait of the action | 60 minutes in the queue, and 10 minutes for an outage |
+| The wait of the action | 60 minutes in the queue, and 10 minutes for an outage, for each board |
 
 The job of your workflow waits while its job is in the queue. A private repository pays for those
 minutes.
