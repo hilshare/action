@@ -40,7 +40,7 @@ steps:
       board: nucleo-f411re
 ```
 
-To run on more than one board, give a list. The jobs run one after the other:
+To run on more than one board, give a list. The jobs run at one time, one job on each board:
 
 ```yaml
       board: nucleo-f411re, raspberry-pi-pico-2, xiao-esp32c3
@@ -87,7 +87,7 @@ A required check goes red when the board is offline, and that stops each merge. 
 | Input | Required | Description |
 |---|---|---|
 | `app` | yes | The path of the TAB |
-| `board` | yes | The board, for example `nucleo-f411re`. A list, separated by commas or white space, runs on each board in turn. `all` runs on each board that takes a TBF of the TAB |
+| `board` | yes | The board, for example `nucleo-f411re`. A list, separated by commas or white space, runs on each board at one time. `all` runs on each board that takes a TBF of the TAB |
 | `expected-exit` | no | The exit code that the run must give, from 0 to 11. The default is 0. Set it to 1 or 9 for an app that must fail or fault |
 
 ## Outputs
@@ -102,6 +102,9 @@ The step summary shows the checks and the kernel statistics of each board. For o
 artifact `hilshare-<TAB name>-<board>` holds the log of the board and the JUnit file for 7 days.
 For more than one board, the artifact `hilshare-<TAB name>-boards` holds one directory for each
 board.
+
+With more than one board, the log and the summary of each board come in list order after the last
+board ends.
 
 ## Exit codes
 
@@ -140,7 +143,7 @@ first board, in list order, that did not give `expected-exit`.
 | TAB | 1 MiB |
 | A run | 10 s from the boot line to the exit line, with 3 attempts for an app that prints nothing |
 | Log, JUnit file, summary | 1 MiB each. Above this limit, the service keeps the first part of the file, and a line in the file says so. The exit code does not change |
-| Jobs of one owner | 1 in the queue or on the board. The action waits and submits again |
+| Jobs of one owner | 1 on each board, in the queue or on the board. The action waits and submits again |
 | Runs of one owner | 60 in a day, from 00:00 UTC, for all repositories of the owner. Each board of a step is one run. A job that does not start uses no run |
 | Age of the owner account | 30 days |
 | The wait of the action | 60 minutes in the queue, and 10 minutes for an outage, for each board |

@@ -5,11 +5,15 @@ import contextlib
 import io
 import json
 import os
+import signal
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
+import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -21,6 +25,20 @@ import submit  # noqa: E402
 JOB_ID = "0b0d9c8e-2f4a-4c1e-9a57-3f1f2d6c7b10"
 JOB_TOKEN = "a" * 64
 ACCEPTED = (201, {"job_id": JOB_ID, "job_token": JOB_TOKEN, "state": "queued", "position": 1, "poll_after_seconds": 10})
+def accepted(job_id):
+    return (201, {"job_id": job_id, "job_token": JOB_TOKEN, "state": "queued", "position": 1, "poll_after_seconds": 10})
+
+
+def job_id_of(board):
+    """A job ID for each board, so that a route finds the polls of its job."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, board))
+
+
+def board_routes(board, *answers):
+    """The submit of `board` gives its job, and the polls of that job give `answers`."""
+    return {board: [accepted(job_id_of(board))], job_id_of(board): list(answers)}
+
+
 QUEUED = (200, {"state": "queued", "position": 2, "poll_after_seconds": 20})
 RUNNING = (200, {"state": "running", "position": None, "poll_after_seconds": 10})
 PASS_JUNIT = '<?xml version="1.0"?><testsuites><testsuite><testcase name="crc32"/></testsuite></testsuites>'
@@ -84,23 +102,41 @@ class Clock:
     def __init__(self):
         self.now = 0.0
         self.sleeps = []
+        self.lock = threading.Lock()
 
     def monotonic(self):
         return self.now
 
     def sleep(self, seconds):
-        self.sleeps.append(seconds)
-        self.now += seconds
+        with self.lock:
+            self.sleeps.append(seconds)
+            self.now += seconds
 
 
 class FakeService(ThreadingHTTPServer):
     """Gives each request the next answer of `answers`, and records each request."""
 
-    def __init__(self, answers):
+    def __init__(self, answers, routes=None):
         super().__init__(("127.0.0.1", 0), Handler)
         self.answers = list(answers)
+        self.routes = {key: list(value) for key, value in (routes or {}).items()}
+        self.lock = threading.Lock()
         self.requests = []
         self.tokens_issued = 0
+
+    def next_answer(self, path):
+        """The answer of the route of `path`, else the next answer of `answers`. The last answer
+        of a route repeats."""
+        key = None
+        if path.startswith("/v1/jobs?board="):
+            key = urllib.parse.unquote(path[len("/v1/jobs?board="):])
+        elif path.startswith("/v1/jobs/"):
+            key = path[len("/v1/jobs/"):]
+        with self.lock:
+            route = self.routes.get(key)
+            if route is not None:
+                return route.pop(0) if len(route) > 1 else route[0]
+            return self.answers.pop(0)
 
     def url(self):
         return f"http://127.0.0.1:{self.server_address[1]}"
@@ -121,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "DELETE":
                 status, answer = self.server.delete_answer
             else:
-                status, answer = self.server.answers.pop(0)
+                status, answer = self.server.next_answer(self.path)
             body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
@@ -132,13 +168,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class SubmitTests(unittest.TestCase):
-    def start(self, answers, delete_answer=(200, {"state": "cancelled"})):
+    def start(self, answers, delete_answer=(200, {"state": "cancelled"}), routes=None):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         self.app = self.directory / "my-app.tab"
         self.app.write_bytes(b"tab")
-        self.service = FakeService(answers)
+        self.service = FakeService(answers, routes)
         self.service.delete_answer = delete_answer
         thread = threading.Thread(
             target=self.service.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
@@ -434,31 +470,90 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0}')
         self.assertEqual(outputs["artifact-name"], "hilshare-my-app-nucleo-f411re")
 
-    def test_a_list_runs_each_board_in_order(self):
-        self.start([ACCEPTED, finished(0), ACCEPTED, finished(0)])
+    def test_a_list_runs_the_boards_and_reports_in_list_order(self):
+        self.start(
+            [],
+            routes={
+                **board_routes("nucleo-f411re", finished(0, log=b"nucleo\n")),
+                **board_routes("xiao-esp32c3", finished(0, log=b"xiao\n")),
+            },
+        )
         with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re, xiao-esp32c3"}):
             self.assertEqual(self.run_main(), 0)
         self.assertEqual(
-            [request[1] for request in self.service.requests if request[0] == "POST"],
-            ["/v1/jobs?board=nucleo-f411re", "/v1/jobs?board=xiao-esp32c3"],
+            {request[1] for request in self.service.requests if request[0] == "POST"},
+            {"/v1/jobs?board=nucleo-f411re", "/v1/jobs?board=xiao-esp32c3"},
         )
         outputs = self.outputs()
         self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0,"xiao-esp32c3":0}')
         self.assertEqual(outputs["exit-code"], "0")
-        self.assertEqual(outputs["job-id"], f"{JOB_ID},{JOB_ID}")
+        self.assertEqual(outputs["job-id"], f"{job_id_of('nucleo-f411re')},{job_id_of('xiao-esp32c3')}")
         self.assertEqual(outputs["artifact-name"], "hilshare-my-app-boards")
         directory = Path(outputs["directory"])
         self.assertTrue((directory / "my-app-nucleo-f411re" / "hilshare.log").exists())
         self.assertTrue((directory / "my-app-xiao-esp32c3" / "hilshare.log").exists())
+        self.assertLess(self.stdout.index("nucleo\n"), self.stdout.index("xiao\n"))
+
+    def test_the_boards_of_a_list_wait_in_the_service_at_one_time(self):
+        self.start(
+            [],
+            routes={**board_routes("nucleo-f411re", finished(0)), **board_routes("xiao-esp32c3", finished(0))},
+        )
+        barrier = threading.Barrier(2, timeout=5)
+        real_submit = submit.submit
+
+        def submit_then_wait(*arguments):
+            job = real_submit(*arguments)
+            barrier.wait()
+            return job
+
+        with mock.patch.object(submit, "submit", submit_then_wait), mock.patch.dict(
+            os.environ, {"BOARD": "nucleo-f411re, xiao-esp32c3"}
+        ):
+            self.assertEqual(self.run_main(), 0)
+
+    def test_a_cancel_of_a_list_removes_each_queued_job(self):
+        boards = ["nucleo-f411re", "xiao-esp32c3"]
+        self.start([], routes={**board_routes(boards[0], QUEUED), **board_routes(boards[1], QUEUED)})
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        signal.signal(signal.SIGINT, submit.raise_cancelled)
+        job_paths = {f"/v1/jobs/{job_id_of(board)}" for board in boards}
+        sent = threading.Event()
+
+        def sleep_then_interrupt(_seconds):
+            polled = {request[1] for request in list(self.service.requests) if request[0] == "GET"}
+            if job_paths <= polled and not sent.is_set():
+                sent.set()
+                os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.01)
+
+        # The threads print after run_main() returns, until they end.
+        with mock.patch.object(submit, "sleep", sleep_then_interrupt), mock.patch.dict(
+            os.environ, {"BOARD": ", ".join(boards)}
+        ), contextlib.redirect_stdout(io.StringIO()):
+            code = self.run_main()
+            for board in boards:
+                self.service.routes[job_id_of(board)] = [ended("cancelled")]
+            for thread in threading.enumerate():
+                if thread.name.startswith("hilshare-"):
+                    thread.join(5)
+        self.assertEqual(code, submit.JOB_ENDED_WITH_NO_RESULT)
+        deletes = {request[1] for request in self.service.requests if request[0] == "DELETE"}
+        self.assertEqual(deletes, job_paths)
+        self.assertEqual(self.outputs()["exit-codes"], '{"nucleo-f411re":25,"xiao-esp32c3":25}')
 
     def test_white_space_also_separates_boards(self):
-        self.start([ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        self.start([], routes={**board_routes("nucleo-f411re", finished(0)), **board_routes("xiao-esp32c3", finished(0))})
         with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re\nxiao-esp32c3"}):
             self.assertEqual(self.run_main(), 0)
         self.assertEqual(self.outputs()["exit-codes"], '{"nucleo-f411re":0,"xiao-esp32c3":0}')
 
     def test_a_failed_board_does_not_stop_the_next_board(self):
-        self.start([ACCEPTED, finished(1, FAIL_JUNIT), ACCEPTED, finished(0)])
+        self.start(
+            [],
+            routes={**board_routes("nucleo-f411re", finished(1, FAIL_JUNIT)), **board_routes("xiao-esp32c3", finished(0))},
+        )
         with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re, xiao-esp32c3"}):
             self.assertEqual(self.run_main(), 1)
         outputs = self.outputs()
@@ -467,13 +562,19 @@ class SubmitTests(unittest.TestCase):
         self.assertIn("::error::nucleo-f411re: crc32: the app reported status=FAIL\n", self.stdout)
 
     def test_the_first_board_that_missed_gives_the_exit_code(self):
-        self.start([ACCEPTED, finished(0), ACCEPTED, finished(9, FAIL_JUNIT)])
+        self.start(
+            [],
+            routes={**board_routes("nucleo-f411re", finished(0)), **board_routes("raspberry-pi-pico-2", finished(9, FAIL_JUNIT))},
+        )
         with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411re, raspberry-pi-pico-2"}):
             self.assertEqual(self.run_main(), 9)
         self.assertEqual(self.outputs()["exit-code"], "9")
 
     def test_an_unexpected_pass_on_each_board_gives_28_and_the_exit_code_0(self):
-        self.start([ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        self.start(
+            [],
+            routes={**board_routes("nucleo-f411re", finished(0)), **board_routes("raspberry-pi-pico-2", finished(0))},
+        )
         with mock.patch.dict(
             os.environ, {"BOARD": "nucleo-f411re, raspberry-pi-pico-2", "EXPECTED_EXIT": "1"}
         ):
@@ -483,7 +584,7 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0,"raspberry-pi-pico-2":0}')
 
     def test_a_refused_board_gives_its_code_and_the_next_board_runs(self):
-        self.start([refusal(404, "board_unknown"), ACCEPTED, finished(0)])
+        self.start([], routes={"nucleo-f411r": [refusal(404, "board_unknown")], **board_routes("nucleo-f411re", finished(0))})
         with mock.patch.dict(os.environ, {"BOARD": "nucleo-f411r, nucleo-f411re"}):
             self.assertEqual(self.run_main(), submit.REFUSED)
         outputs = self.outputs()
@@ -499,20 +600,20 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(self.outputs()["exit-codes"], "{}")
 
     def test_all_runs_each_board_that_takes_a_tbf_of_the_tab(self):
-        self.start([STATUS, ACCEPTED, finished(0), ACCEPTED, finished(0)])
+        self.start(
+            [STATUS],
+            routes={**board_routes("nucleo-f411re", finished(0)), **board_routes("raspberry-pi-pico-2", finished(0))},
+        )
         self.app.write_bytes(tab_with("cortex-m4.tbf", "metadata.toml"))
         with mock.patch.dict(os.environ, {"BOARD": "all"}):
             self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.service.requests[0], ("GET", "/v1/status", None))
+        posts = [request for request in self.service.requests if request[0] == "POST"]
         self.assertEqual(
-            self.service.requests,
-            [
-                ("GET", "/v1/status", None),
-                ("POST", "/v1/jobs?board=nucleo-f411re", "Bearer token-1"),
-                ("GET", f"/v1/jobs/{JOB_ID}", f"Bearer {JOB_TOKEN}"),
-                ("POST", "/v1/jobs?board=raspberry-pi-pico-2", "Bearer token-2"),
-                ("GET", f"/v1/jobs/{JOB_ID}", f"Bearer {JOB_TOKEN}"),
-            ],
+            {request[1] for request in posts},
+            {"/v1/jobs?board=nucleo-f411re", "/v1/jobs?board=raspberry-pi-pico-2"},
         )
+        self.assertEqual(len({request[2] for request in posts}), 2)
 
     def test_all_with_no_board_for_the_tab_is_a_workflow_error(self):
         self.start([STATUS])
@@ -529,7 +630,7 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(self.service.requests, [])
 
     def test_all_waits_for_the_status_data(self):
-        self.start([refusal(503, "status_not_ready"), STATUS, ACCEPTED, finished(0)])
+        self.start([refusal(503, "status_not_ready"), STATUS], routes=board_routes("xiao-esp32c3", finished(0)))
         self.app.write_bytes(tab_with("rv32imc.0x42100080.0x3FCA0000.tbf"))
         with mock.patch.dict(os.environ, {"BOARD": "all"}):
             self.assertEqual(self.run_main(), 0)

@@ -13,6 +13,8 @@ import secrets
 import signal
 import sys
 import tarfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +45,9 @@ POLL_TIMEOUT_SECONDS = 30
 RUNNING_LIMIT_SECONDS = 720
 # The runner sends SIGTERM 7.5 s after SIGINT.
 CANCEL_TIMEOUT_SECONDS = 5
+# The main thread checks the threads of a list at this interval. A signal reaches only the main
+# thread, and a signal in Thread.join() can mark a thread that runs as stopped (bpo-45274).
+THREAD_CHECK_SECONDS = 0.1
 
 HIGHEST_HARNESS_CODE = 11
 QUEUE_FULL = 20
@@ -64,6 +69,8 @@ TRANSIENT_ERRORS = {"key_set_unavailable", "account_lookup_failed", "internal_er
 CONTROL_CHARACTERS = re.compile("[\x00-\x08\x0b-\x1f\x7f]")
 ALL_BOARDS = "all"
 BOARD_SEPARATOR = re.compile(r"[\s,]+")
+# Each board of a list has its own thread, and each line goes out whole.
+PRINT_LOCK = threading.Lock()
 
 
 class Ended(Exception):
@@ -88,7 +95,8 @@ def raise_cancelled(_signal_number, _frame):
 
 
 def say(text):
-    print(f"hilshare: {text}")
+    with PRINT_LOCK:
+        print(f"hilshare: {text}")
 
 
 def escape_data(text):
@@ -152,7 +160,7 @@ def oidc_token():
     return answer["value"]
 
 
-def submit(tab, board, deadline):
+def submit(tab, board, deadline, prefix=""):
     """The job that the service accepted. Waits on owner_busy until `deadline`."""
     url = f"{SERVICE_URL}/v1/jobs?board={urllib.parse.quote(board, safe='')}"
     board_deadline = monotonic() + BOARD_WAIT_LIMIT_SECONDS
@@ -170,13 +178,13 @@ def submit(tab, board, deadline):
                         WAIT_LIMIT,
                         f"the owner still has another job after {WAIT_LIMIT_SECONDS // 60} minutes",
                     )
-                say("the owner has another job; this step waits and submits again")
+                say(f"{prefix}the owner has another job; this step waits and submits again")
                 sleep(SUBMIT_AGAIN_WAIT_SECONDS)
                 attempts = 0
                 continue
             message = answer.get("message", "the answer has no sentence")
             if error in WAIT_ERRORS and monotonic() + SUBMIT_AGAIN_WAIT_SECONDS < board_deadline:
-                say(f"{message}; this step waits and submits again")
+                say(f"{prefix}{message}; this step waits and submits again")
                 sleep(SUBMIT_AGAIN_WAIT_SECONDS)
                 attempts = 0
                 continue
@@ -195,7 +203,7 @@ def submit(tab, board, deadline):
                     SERVICE_NOT_AVAILABLE,
                     f"the service gave no answer after {attempts} attempts: {failure}",
                 ) from failure
-            say(f"attempt {attempts} failed: {failure}")
+            say(f"{prefix}attempt {attempts} failed: {failure}")
             sleep(SUBMIT_RETRY_WAIT_SECONDS)
 
 
@@ -216,7 +224,7 @@ def cancel(job):
     return not (status == 409 and answer.get("error") == "job_running")
 
 
-def follow(job, deadline):
+def follow(job, deadline, prefix=""):
     """The answer of the service for the job in a final state."""
     short_id = job["job_id"][:8]
     wait_seconds = job["poll_after_seconds"]
@@ -237,14 +245,14 @@ def follow(job, deadline):
                     SERVICE_NOT_AVAILABLE,
                     f"no status for job {short_id} after {failures} attempts: {failure}",
                 ) from failure
-            say(f"status attempt {failures} failed: {failure}")
+            say(f"{prefix}status attempt {failures} failed: {failure}")
             wait_seconds = POLL_RETRY_WAIT_SECONDS
             continue
         failures = 0
         state = answer.get("state")
         current = f"position {answer.get('position')}" if state == "queued" else state
         if current != progress:
-            say(f"job {short_id}: {current}")
+            say(f"{prefix}job {short_id}: {current}")
             progress = current
         if monotonic() >= deadline + RUNNING_LIMIT_SECONDS:
             raise Ended(HOST_LOST, f"job {short_id} has no result after the wait limit")
@@ -380,45 +388,98 @@ def report(job, answer, board, expected_exit, directory, prefix):
     return exit_code, UNEXPECTED_PASS if exit_code == 0 else exit_code
 
 
-def run_board(tab, board, expected_exit, directory, prefix, job_ids):
-    """One job on one board. The exit code of the run, and the exit code of the step for this
-    board."""
+def obtain(tab, board, prefix, jobs):
+    """The job on `board` and the answer of the service for it in a final state. `jobs` gets
+    the job when the service accepts it."""
     deadline = monotonic() + WAIT_LIMIT_SECONDS
-    job = submit(tab, board, deadline)
-    job_ids.append(job["job_id"])
-    write_output("job-id", ",".join(job_ids))
-    say(f"job {job['job_id'][:8]}: submitted to {board}")
-    try:
-        answer = follow(job, deadline)
-    except Cancelled:
-        cancel(job)
-        raise
+    job = submit(tab, board, deadline, prefix)
+    jobs[board] = job
+    say(f"{prefix}job {job['job_id'][:8]}: submitted to {board}")
+    answer = follow(job, deadline, prefix)
     state = answer.get("state")
     if state == "host_lost":
         raise Ended(HOST_LOST, f"the host of {board} lost job {job['job_id'][:8]}; run the job again")
     if state != "finished":
         raise Ended(JOB_ENDED_WITH_NO_RESULT, f"job {job['job_id'][:8]} is {state}, with no result")
+    return job, answer
+
+
+def stored(job, answer, board, expected_exit, directory, prefix):
+    """`report`, with a result that is not valid as exit 26."""
     try:
         return report(job, answer, board, expected_exit, directory, prefix)
     except (KeyError, TypeError, ValueError) as error:
         raise Ended(SERVICE_NOT_AVAILABLE, f"the result is not valid: {error!r}") from error
 
 
+def run_board(tab, board, expected_exit, directory):
+    """One job on one board. The exit code of the run, and the exit code of the step."""
+    jobs = {}
+    try:
+        job, answer = obtain(tab, board, "", jobs)
+    except Cancelled:
+        if board in jobs:
+            cancel(jobs[board])
+        raise
+    finally:
+        if board in jobs:
+            write_output("job-id", jobs[board]["job_id"])
+    return stored(job, answer, board, expected_exit, directory, "")
+
+
+def cancel_all(jobs):
+    """Cancels each job at one time. The runner sends SIGKILL 7.5 s after SIGINT."""
+    threads = [threading.Thread(target=cancel, args=(job,), daemon=True) for job in jobs]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(CANCEL_TIMEOUT_SECONDS + 1)
+
+
 def run_boards(tab, app, boards, expected_exit, codes):
-    """Each board in turn. The exit code of the step: that of the first board, in list order,
-    that did not give `expected-exit`."""
+    """Each board at one time, in a thread of its own. The output and the summary follow list
+    order after the last board ends. The exit code of the step: that of the first board, in
+    list order, that did not give `expected-exit`."""
     parent = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-boards")
+    jobs = {}
+    answers = {}
+
+    def obtain_into(board):
+        try:
+            answers[board] = obtain(tab, board, f"{board}: ", jobs)
+        except Exception as error:  # The main thread raises it again.
+            answers[board] = error
+
+    threads = [
+        threading.Thread(target=obtain_into, args=(board,), name=f"hilshare-{board}", daemon=True)
+        for board in boards
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        while any(thread.is_alive() for thread in threads):
+            time.sleep(THREAD_CHECK_SECONDS)
+    except Cancelled:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        cancel_all([jobs[board] for board in boards if board in jobs and board not in answers])
+        for board in boards:
+            codes[board] = JOB_ENDED_WITH_NO_RESULT
+        raise
+    finally:
+        write_output("job-id", ",".join(jobs[board]["job_id"] for board in boards if board in jobs))
+
     step_codes = {}
-    job_ids = []
     for board in boards:
         directory = parent / safe_name(f"{Path(app).stem}-{board}")
         try:
-            codes[board], step_codes[board] = run_board(
-                tab, board, expected_exit, directory, f"{board}: ", job_ids
+            answer = answers[board]
+            if isinstance(answer, Exception):
+                raise answer
+            job, result = answer
+            codes[board], step_codes[board] = stored(
+                job, result, board, expected_exit, directory, f"{board}: "
             )
-        except Cancelled:
-            codes[board] = JOB_ENDED_WITH_NO_RESULT
-            raise
         except Ended as ended:
             codes[board] = step_codes[board] = ended.code
             annotate(f"{board}: {ended.sentence}")
@@ -455,7 +516,7 @@ def run(app, board_text, expected_exit_text, codes):
     board = boards[0]
     directory = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-{board}")
     try:
-        exit_code, step_code = run_board(tab, board, expected_exit, directory, "", [])
+        exit_code, step_code = run_board(tab, board, expected_exit, directory)
     except Cancelled:
         codes[board] = JOB_ENDED_WITH_NO_RESULT
         raise
