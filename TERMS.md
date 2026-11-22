@@ -9,6 +9,8 @@ Kathail operates the service. A submission of a job accepts these terms.
   at any time.
 - A result is advisory. Do not use a result as the only check on code that can cause harm.
 - The operator can refuse any job and any account, with no notice.
+- Do not load the status page or `/v1/status` from a script more than one time each 60 s. The data
+  changes one time each minute, and each load uses the daily request limit that all users share.
 - The operator is not liable for a loss that comes from the service or from a result.
 
 ## Your app
