@@ -26,6 +26,10 @@ A run tests code that computes. The kernel gives an app a console, a cycle count
 and an alarm. An app cannot use a peripheral, an interrupt or a register of the core, so a driver, an
 RTOS or a HAL does not run here.
 
+On the Nucleo-F411RE and the Raspberry Pi Pico 2, the FPU is on, and an app can build for
+`thumbv7em-none-eabihf`. The FPU is single precision, so `f64` stays in software. The XIAO
+ESP32-C3 has no FPU.
+
 ## Use
 
 ```yaml

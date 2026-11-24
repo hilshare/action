@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 10. This document specifies the app file that HILShare accepts, the lines that a board
+Version 11. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -83,7 +83,7 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.2.0 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.3.0 clock_hz=100000000
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
 HILSHARE_RESULT=PASS
@@ -167,9 +167,10 @@ board with another memory protection unit adds its own values.
 - `usage`
 - `hard`
 
-On the Raspberry Pi Pico 2, the kernel turns off the FPU (CP10 and CP11 in `CPACR`), and an
-FPU instruction in an app faults with `reason=usage`. The kernel does not save the FPU
-registers on either Arm board, so an app is soft-float.
+On the Nucleo-F411RE (FPv4-SP-D16) and the Raspberry Pi Pico 2 (FPv5-SP), the FPU is on, and an
+app can build for `thumbv7em-none-eabihf`. The FPU is single precision, so `f64` stays in
+software. The kernel saves no FPU state. This is correct because a board runs one process. The
+XIAO ESP32-C3 has no FPU.
 
 On the XIAO ESP32-C3, the kernel reads `mcause`, and `reason` is one of these values:
 
