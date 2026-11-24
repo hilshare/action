@@ -83,7 +83,7 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.3.0 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.3.1 clock_hz=100000000
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
 HILSHARE_RESULT=PASS
