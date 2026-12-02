@@ -9,8 +9,9 @@ The app decides pass or fail. [SPECS.md](SPECS.md) gives the lines that an app m
 [Rust template](https://github.com/hilshare/template-rust) and the
 [C++ template](https://github.com/hilshare/template-cpp) are the fastest way to start.
 
-The boards are an ST Nucleo-F411RE, a Raspberry Pi Pico 2 and a Seeed Studio XIAO ESP32-C3, each
-with a HILShare Tock kernel. Each run is an unprivileged Tock process. The
+The boards are an ST Nucleo-F411RE, a Raspberry Pi Pico 2, a Seeed Studio XIAO ESP32-C3, a Nordic
+nRF52840-DK and an ST Nucleo-H753ZI, each with a HILShare Tock kernel. Each run is an unprivileged
+Tock process. The
 [status page](https://hilshare.anmolkathail.workers.dev) shows the boards and the queue.
 
 | Board | Core | TBF names, in order |
@@ -18,17 +19,20 @@ with a HILShare Tock kernel. Each run is an unprivileged Tock process. The
 | `nucleo-f411re` | Cortex-M4F at 100 MHz | `cortex-m4` |
 | `raspberry-pi-pico-2` | Cortex-M33 at 150 MHz | `cortex-m4.0x10040080.0x20008000`, then `cortex-m4` |
 | `xiao-esp32c3` | RV32IMC at 160 MHz | `rv32imc.0x42100080.0x3FCA0000` |
+| `nrf52840-dk` | Cortex-M4F at 64 MHz | `cortex-m4.0x00040080.0x20010000`, then `cortex-m4` |
+| `nucleo-h753zi` | Cortex-M7 at 400 MHz | `cortex-m7`, then `cortex-m4` |
 
 A run installs the first TBF of the list that the TAB holds. A position-independent `cortex-m4.tbf`
-of libtock-c thus runs on the Nucleo-F411RE and on the Raspberry Pi Pico 2.
+of libtock-c thus runs on each Arm board.
 
 A run tests code that computes. The kernel gives an app a console, a cycle counter, the clock rate
 and an alarm. An app cannot use a peripheral, an interrupt or a register of the core, so a driver, an
 RTOS or a HAL does not run here.
 
-On the Nucleo-F411RE and the Raspberry Pi Pico 2, the FPU is on, and an app can build for
-`thumbv7em-none-eabihf`. The FPU is single precision, so `f64` stays in software. The XIAO
-ESP32-C3 has no FPU.
+On the Nucleo-F411RE, the Raspberry Pi Pico 2 and the nRF52840-DK, the FPU is on, and an app can
+build for `thumbv7em-none-eabihf`. That FPU is single precision, so `f64` stays in software. On the
+Nucleo-H753ZI, the FPU is double precision: a C or C++ app built with `-mfloat-abi=softfp
+-mfpu=fpv5-d16` runs `f64` in hardware. The XIAO ESP32-C3 has no FPU.
 
 ## Use
 
@@ -47,7 +51,7 @@ steps:
 To run on more than one board, give a list. The jobs run at one time, one job on each board:
 
 ```yaml
-      board: nucleo-f411re, raspberry-pi-pico-2, xiao-esp32c3
+      board: nucleo-f411re, raspberry-pi-pico-2, xiao-esp32c3, nrf52840-dk, nucleo-h753zi
 ```
 
 `board: all` runs on each board that takes a TBF of the TAB.

@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 13. This document specifies the app file that HILShare accepts, the lines that a board
+Version 14. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -21,24 +21,24 @@ check fails, the run ends at exit code 2 with a sentence that names the correcti
 HILShare does not install the app. `hilshare preflight --board <board> <app.tab>` does the same
 checks with no board.
 
-| Check | Value on the Nucleo-F411RE | Value on the XIAO ESP32-C3 | Value on the Raspberry Pi Pico 2 |
-|---|---|---|---|
-| The TAB is 16777216 bytes or less, and each member is a file with a correct header and its own name in printable ASCII | | | |
-| The package name is 64 bytes or less | | | |
-| The protected trailer and the entry point are inside the TBF | | | |
-| The TAB holds a TBF of the board | `cortex-m4.tbf` | `rv32imc.0x42100080.0x3FCA0000.tbf` | `cortex-m4.0x10040080.0x20008000.tbf`, else `cortex-m4.tbf` |
-| The TBF header is version 2 | | | |
-| The header size is 16 bytes or more, and not more than the TBF | | | |
-| The header checksum is correct | | | |
-| `total_size` is the length of the TBF | | | |
-| Each header entry fits in the header, a known entry has its correct length, and a known entry occurs one time | | | |
-| `total_size` fits in the app flash | 262144 bytes | 524288 bytes | 524288 bytes |
-| The `enabled` flag is set | | | |
-| The header has a Main entry or a Program entry | | | |
-| A kernel version entry has the major version of the kernel, and a minor version that is not above that of the kernel | Tock 2.3 | Tock 2.3 | Tock 2.3 |
-| A fixed flash address is the app flash start plus the header size plus the protected trailer | `0x08040000` plus those sizes | `0x42100000` plus those sizes | `0x10040000` plus those sizes |
-| A fixed RAM address is inside the app RAM | `0x20004000` to `0x20020000` | `0x3FCA0000` to `0x3FCDEE00` | `0x20008000` to `0x20082000` |
-| `minimum_ram_size` fits in the process block at the RAM address of the app | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" |
+| Check | Value on the Nucleo-F411RE | Value on the XIAO ESP32-C3 | Value on the Raspberry Pi Pico 2 | Value on the nRF52840-DK | Value on the Nucleo-H753ZI |
+|---|---|---|---|---|---|
+| The TAB is 16777216 bytes or less, and each member is a file with a correct header and its own name in printable ASCII | | | | | |
+| The package name is 64 bytes or less | | | | | |
+| The protected trailer and the entry point are inside the TBF | | | | | |
+| The TAB holds a TBF of the board | `cortex-m4.tbf` | `rv32imc.0x42100080.0x3FCA0000.tbf` | `cortex-m4.0x10040080.0x20008000.tbf`, else `cortex-m4.tbf` | `cortex-m4.0x00040080.0x20010000.tbf`, else `cortex-m4.tbf` | `cortex-m7.tbf`, else `cortex-m4.tbf` |
+| The TBF header is version 2 | | | | | |
+| The header size is 16 bytes or more, and not more than the TBF | | | | | |
+| The header checksum is correct | | | | | |
+| `total_size` is the length of the TBF | | | | | |
+| Each header entry fits in the header, a known entry has its correct length, and a known entry occurs one time | | | | | |
+| `total_size` fits in the app flash | 262144 bytes | 524288 bytes | 524288 bytes | 262144 bytes | 524288 bytes |
+| The `enabled` flag is set | | | | | |
+| The header has a Main entry or a Program entry | | | | | |
+| A kernel version entry has the major version of the kernel, and a minor version that is not above that of the kernel | Tock 2.3 | Tock 2.3 | Tock 2.3 | Tock 2.3 | Tock 2.3 |
+| A fixed flash address is the app flash start plus the header size plus the protected trailer | `0x08040000` plus those sizes | `0x42100000` plus those sizes | `0x10040000` plus those sizes | `0x00040000` plus those sizes | `0x08100000` plus those sizes |
+| A fixed RAM address is inside the app RAM | `0x20004000` to `0x20020000` | `0x3FCA0000` to `0x3FCDEE00` | `0x20008000` to `0x20082000` | `0x20010000` to `0x20040000` | `0x20004000` to `0x20020000` |
+| `minimum_ram_size` fits in the process block at the RAM address of the app | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" |
 
 The Program entry, if present, gives `minimum_ram_size` and the protected trailer. If it is
 not present, the Main entry gives them. A TBF with no kernel version entry or no fixed
@@ -46,9 +46,11 @@ addresses entry is not checked for that entry. Apps from libtock-rs have the fix
 entry. Cortex-M apps from libtock-c are position-independent and do not. RISC-V apps from
 libtock-c have fixed addresses.
 
-A position-independent `cortex-m4.tbf` runs on the Nucleo-F411RE and on the Raspberry Pi
-Pico 2: the Cortex-M33 of the RP2350 runs ARMv7E-M code. A libtock-rs `cortex-m4.tbf` for the
-Nucleo-F411RE has the fixed flash address of that board, so preflight refuses it on the Pico 2.
+A position-independent `cortex-m4.tbf` runs on the Nucleo-F411RE, the Raspberry Pi Pico 2, the
+nRF52840-DK and the Nucleo-H753ZI: the Cortex-M33 and the Cortex-M7 run ARMv7E-M code. A
+libtock-rs `cortex-m4.tbf` for the Nucleo-F411RE has the fixed flash address of that board, so
+preflight refuses it on the other boards. The Nucleo-H753ZI takes `cortex-m7.tbf` first: a build
+for the Cortex-M7, with fixed addresses or position-independent.
 
 The Tock loader does not start a TBF that fails one of these checks. Without the checks, such
 a run uses an install and ends at exit code 5.
@@ -77,6 +79,13 @@ On the Raspberry Pi Pico 2, the ARMv8-M MPU gives a process a block that starts 
 multiple of 32 bytes, has a size that is a multiple of 32 bytes, and ends at `0x20082000`. The
 kernel takes 1160 bytes of the block, and `minimum_ram_size` must fit in the remainder. An app
 linked at `0x20008000` has 498552 bytes.
+
+On the nRF52840-DK, the MPU gives a block as on the Nucleo-F411RE. The kernel takes 1128 bytes of
+the block. An app linked at `0x20010000` has 129944 bytes, and so has a position-independent app.
+
+On the Nucleo-H753ZI, the MPU gives a block as on the Nucleo-F411RE. The kernel takes 1352 bytes of
+the block. An app linked at `0x20004000` has 31416 bytes. An app linked at `0x20008000`, or a
+position-independent app, has 64184 bytes.
 
 ## The structure of a run
 
@@ -171,9 +180,9 @@ Each `<statistics>` value is in bytes, unless the field is a count:
 | `heap` | The distance from the heap start to the app break. Absent when the kernel does not know it |
 | `grants` | The kernel memory that the grants of the app used |
 | `syscalls` | The number of system calls |
-| `timeslices` | The number of times that the app used its full timeslice |
+| `timeslices` | The number of times that the app used its full timeslice: 100 ms, and 40 ms on the Nucleo-H753ZI |
 
-On the Nucleo-F411RE and the Raspberry Pi Pico 2, the kernel reads CFSR, and the `reason` of
+On the Nucleo-F411RE, the Raspberry Pi Pico 2, the nRF52840-DK and the Nucleo-H753ZI, the kernel reads CFSR, and the `reason` of
 `HILSHARE_KERNEL_APP_FAULT` is one of these values. A
 board with another memory protection unit adds its own values.
 
@@ -184,9 +193,11 @@ board with another memory protection unit adds its own values.
 - `usage`
 - `hard`
 
-On the Nucleo-F411RE (FPv4-SP-D16) and the Raspberry Pi Pico 2 (FPv5-SP), the FPU is on, and an
-app can build for `thumbv7em-none-eabihf`. The FPU is single precision, so `f64` stays in
-software. The kernel saves no FPU state. This is correct because a board runs one process. The
+On the Nucleo-F411RE (FPv4-SP-D16), the Raspberry Pi Pico 2 (FPv5-SP) and the nRF52840-DK
+(FPv4-SP-D16), the FPU is on, and an app can build for `thumbv7em-none-eabihf`. The FPU is single
+precision, so `f64` stays in software. On the Nucleo-H753ZI (FPv5-D16), the FPU is on and double
+precision: a C or C++ app built with `-mfloat-abi=softfp -mfpu=fpv5-d16` runs `f64` in hardware. The kernel saves no
+FPU state. This is correct because a board runs one process. The
 XIAO ESP32-C3 has no FPU.
 
 On the XIAO ESP32-C3, the kernel reads `mcause`, and `reason` is one of these values:
