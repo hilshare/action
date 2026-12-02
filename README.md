@@ -161,8 +161,9 @@ an app that you cannot show to the operator.
 
 ## Stability
 
-The contract in [SPECS.md](SPECS.md) grows by new keys, new lines and new fault reasons only. An app
-that follows the contract today continues to work. A `v1` release keeps each input, each output and
+The contract in [SPECS.md](SPECS.md) grows by new keys, new lines and new fault reasons only.
+Version 12 is the one exception: it adds limits for a line, a check, a capture and a package name. An
+app that follows the contract today continues to work. A `v1` release keeps each input, each output and
 each exit code. Each kernel version change gets a release note here first, because a change of the
 kernel can turn a budget red with no commit of yours.
 

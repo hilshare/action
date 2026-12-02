@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 11. This document specifies the app file that HILShare accepts, the lines that a board
+Version 12. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -23,12 +23,15 @@ checks with no board.
 
 | Check | Value on the Nucleo-F411RE | Value on the XIAO ESP32-C3 | Value on the Raspberry Pi Pico 2 |
 |---|---|---|---|
+| The TAB is 16777216 bytes or less, and each member is a file with a correct header and its own name in printable ASCII | | | |
+| The package name is 64 bytes or less | | | |
+| The protected trailer and the entry point are inside the TBF | | | |
 | The TAB holds a TBF of the board | `cortex-m4.tbf` | `rv32imc.0x42100080.0x3FCA0000.tbf` | `cortex-m4.0x10040080.0x20008000.tbf`, else `cortex-m4.tbf` |
 | The TBF header is version 2 | | | |
 | The header size is 16 bytes or more, and not more than the TBF | | | |
 | The header checksum is correct | | | |
 | `total_size` is the length of the TBF | | | |
-| Each header entry fits in the header, and a known entry has its correct length | | | |
+| Each header entry fits in the header, a known entry has its correct length, and a known entry occurs one time | | | |
 | `total_size` fits in the app flash | 262144 bytes | 524288 bytes | 524288 bytes |
 | The `enabled` flag is set | | | |
 | The header has a Main entry or a Program entry | | | |
@@ -97,6 +100,16 @@ HILSHARE_RESULT=PASS
   `HILSHARE_KERNEL_APP_NOT_LOADED` or `HILSHARE_KERNEL_PANIC`. HILShare reads nothing after
   that line.
 
+### Limits of a run
+
+| Limit | Value |
+|---|---|
+| A line | 16384 bytes |
+| A check line | 64 fields, with `name` and `status` |
+| A capture | 16777216 bytes |
+
+A line above its limit is an error, but HILShare still reads a kernel line at its end.
+
 ## Line cleanup
 
 A line is the text between two newlines. Before HILShare examines a line, it does this
@@ -111,6 +124,7 @@ cleanup:
 - It replaces each byte that is not valid UTF-8 with `U+FFFD`.
 - It removes all text before the first printable ASCII character (`0x20`–`0x7E`).
 - It removes the spaces and the tabs from the two ends.
+- It replaces each control character that is left, other than the tab, with `U+FFFD`.
 
 After the cleanup, the line is an app marker if it starts with `HILSHARE_`. If it does not,
 HILShare ignores the line. An app can print any other text.
@@ -365,3 +379,4 @@ Each of these lines fails the run. HILShare does not ignore them.
 | A marker with no `=`, a check line that HILShare cannot read, or a result that is not `PASS` or `FAIL` | The app printed an incorrect marker |
 | An app line that starts with `HILSHARE_KERNEL_` | That prefix belongs to the kernel |
 | A kernel line that is not one of the five kernel markers | This HILShare version does not support that kernel |
+| A line, a check line or a capture above its limit | The app printed too much |
