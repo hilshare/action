@@ -129,7 +129,7 @@ first board, in list order, that did not give `expected-exit`.
 | 9 | The app faulted. A stack overflow also gives this code |
 | 10 | The board is not provisioned, or its kernel version is incorrect |
 | 11 | The kernel panicked |
-| 20 | The queue stayed full for 10 minutes. Run the job again later |
+| 20 | The queue of the board stayed full for 10 minutes. Run the job again later |
 | 21 | The board stayed offline or missing for 10 minutes, or it is paused. The status page shows it |
 | 22 | The service refused the job, or the TAB is above 1 MiB, the limit of the service. The sentence gives the reason |
 | 23 | The host lost the job. Run the job again |
@@ -138,7 +138,7 @@ first board, in list order, that did not give `expected-exit`.
 | 26 | The service did not answer |
 | 27 | The workflow is incorrect: no `id-token: write`, no TAB, an empty `board`, a board named two times, an incorrect `expected-exit`, or no `python3` on the runner. With `all`: a file that is not a TAB, or a TAB with no TBF of a board |
 | 28 | The run gave 0, and `expected-exit` is not 0 |
-| 29 | The owner used its 60 runs of the day |
+| 29 | The owner submitted its 60 jobs of the day |
 
 ## Limits
 
@@ -149,7 +149,9 @@ first board, in list order, that did not give `expected-exit`.
 | Log, JUnit file, summary | 1 MiB each. Above this limit, the service keeps the first part of the file, and a line in the file says so. The exit code does not change |
 | Step summary | 1000000 bytes, in equal parts for the boards of the step. Above its part, the summary of a board stops at a whole line, with a note |
 | Jobs of one owner | 1 on each board, in the queue or on the board. The action waits and submits again |
-| Runs of one owner | 60 in a day, from 00:00 UTC, for all repositories of the owner. Each board of a step is one run. A job that does not start uses no run |
+| Submissions of one owner | 60 in a day, from 00:00 UTC, for all repositories of the owner. Each board of a step is one submission. A cancelled or expired job counts. A refused submission does not count |
+| Queue | 25 jobs for each board |
+| Stored files of one owner | 25 MB after compression: the TABs and the results of the jobs of the owner. The service deletes the log, the JUnit file and the summary 2 hours after the end of the job. Above this limit, the step exits with 22 |
 | Age of the owner account | 30 days |
 | The wait of the action | 60 minutes in the queue, and 10 minutes for an outage, for each board |
 
