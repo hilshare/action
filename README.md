@@ -131,7 +131,7 @@ first board, in list order, that did not give `expected-exit`.
 | 11 | The kernel panicked |
 | 20 | The queue stayed full for 10 minutes. Run the job again later |
 | 21 | The board stayed offline or missing for 10 minutes, or it is paused. The status page shows it |
-| 22 | The service refused the job. The sentence gives the reason |
+| 22 | The service refused the job, or the TAB is above 1 MiB, the limit of the service. The sentence gives the reason |
 | 23 | The host lost the job. Run the job again |
 | 24 | The job did not reach the board in 60 minutes |
 | 25 | The job ended with no result: it expired, or it was cancelled |
@@ -145,8 +145,9 @@ first board, in list order, that did not give `expected-exit`.
 | Limit | Value |
 |---|---|
 | TAB | 1 MiB |
-| A run | 10 s from the boot line to the exit line, with 3 attempts for an app that prints nothing |
+| A run | 10 s from the boot line to the exit line. An app with no start marker gets 3 attempts if the kernel printed no start line, and 1 attempt, at exit code 5, after a start line. The start line is `␞HILSHARE_KERNEL_APP_START`. [SPECS.md](SPECS.md) gives each case |
 | Log, JUnit file, summary | 1 MiB each. Above this limit, the service keeps the first part of the file, and a line in the file says so. The exit code does not change |
+| Step summary | 1000000 bytes, in equal parts for the boards of the step. Above its part, the summary of a board stops at a whole line, with a note |
 | Jobs of one owner | 1 on each board, in the queue or on the board. The action waits and submits again |
 | Runs of one owner | 60 in a day, from 00:00 UTC, for all repositories of the owner. Each board of a step is one run. A job that does not start uses no run |
 | Age of the owner account | 30 days |

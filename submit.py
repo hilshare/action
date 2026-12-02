@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ElementTree
 from http.client import HTTPException
 from pathlib import Path
@@ -45,6 +46,14 @@ POLL_TIMEOUT_SECONDS = 30
 RUNNING_LIMIT_SECONDS = 720
 # The runner sends SIGTERM 7.5 s after SIGINT.
 CANCEL_TIMEOUT_SECONDS = 5
+# The largest answer is a finished job: a log of 1048576 bytes in base64 and a JUnit file and a
+# summary of 1048576 bytes each. JSON escapes can make a control byte six bytes.
+ANSWER_LIMIT_BYTES = 16777216
+# The service refuses a larger TAB.
+TAB_LIMIT_BYTES = 1048576
+# GitHub refuses a step summary above 1 MiB. The lines outside the summaries of the boards are
+# below 1 KB for each board.
+SUMMARY_LIMIT_BYTES = 1000000
 # The main thread checks the threads of a list at this interval. A signal reaches only the main
 # thread, and a signal in Thread.join() can mark a thread that runs as stopped (bpo-45274).
 THREAD_CHECK_SECONDS = 0.1
@@ -62,6 +71,8 @@ UNEXPECTED_PASS = 28
 DAILY_LIMIT = 29
 
 JOB_KEYS = ("job_id", "job_token", "poll_after_seconds")
+# fullmatch, not `$`: `$` also matches before a final newline.
+JOB_ID = re.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 BOARD_ERRORS = {"board_offline", "board_missing", "board_paused"}
 WAIT_ERRORS = {"board_offline", "board_missing", "queue_full"}
 TRANSIENT_ERRORS = {"key_set_unavailable", "account_lookup_failed", "internal_error"}
@@ -109,13 +120,38 @@ def annotate(text):
 
 
 def write_output(name, value):
+    """`name<<delimiter`, the value, then the delimiter. A random delimiter keeps a value from
+    adding an output of its own."""
+    delimiter = f"ghadelimiter_{uuid.uuid4().hex}"
+    text = str(value)
+    if delimiter in text:
+        raise ValueError(f"the value of output {name} contains its delimiter")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"{name}={value}\n")
+        output.write(f"{name}<<{delimiter}\n{text}\n{delimiter}\n")
 
 
 def write_summary(text):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write(f"{text}\n")
+
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib sends the Authorization header to the URL of a redirect, so a redirect fails."""
+
+    def redirect_request(self, request, file, code, message, headers, new_url):
+        file.close()
+        raise Unavailable(f"HTTP {code}: a redirect, which this action does not follow")
+
+
+OPENER = urllib.request.build_opener(RefuseRedirect)
+
+
+def read_answer(response):
+    """The body of an answer, at most ANSWER_LIMIT_BYTES."""
+    text = response.read(ANSWER_LIMIT_BYTES + 1)
+    if len(text) > ANSWER_LIMIT_BYTES:
+        raise Unavailable(f"the answer is above {ANSWER_LIMIT_BYTES} bytes")
+    return text
 
 
 def send(method, url, credential=None, body=None, timeout_seconds=POLL_TIMEOUT_SECONDS):
@@ -129,10 +165,10 @@ def send(method, url, credential=None, body=None, timeout_seconds=POLL_TIMEOUT_S
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         try:
-            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
-                status, text = response.status, response.read()
+            with OPENER.open(request, timeout=timeout_seconds) as response:
+                status, text = response.status, read_answer(response)
         except urllib.error.HTTPError as error:
-            status, text = error.code, error.read()
+            status, text = error.code, read_answer(error)
     except (OSError, HTTPException) as error:
         raise Unavailable(str(error)) from error
     try:
@@ -171,6 +207,8 @@ def submit(tab, board, deadline, prefix=""):
             status, answer = send("POST", url, oidc_token(), tab, SUBMIT_TIMEOUT_SECONDS)
             error = answer.get("error")
             if status == 201 and all(answer.get(key) for key in JOB_KEYS):
+                if not isinstance(answer["job_id"], str) or not JOB_ID.fullmatch(answer["job_id"]):
+                    raise Ended(SERVICE_NOT_AVAILABLE, "the service gave a job ID that is not a UUID")
                 return answer
             if error == "owner_busy":
                 if monotonic() + SUBMIT_AGAIN_WAIT_SECONDS >= deadline:
@@ -299,7 +337,7 @@ def junit_errors(junit):
 def tbf_names_in(tab):
     """The TBF names of a TAB: each member `<name>.tbf`, without `.tbf`."""
     try:
-        with tarfile.open(fileobj=io.BytesIO(tab)) as archive:
+        with tarfile.open(fileobj=io.BytesIO(tab), mode="r:") as archive:
             return {
                 member.name[: -len(".tbf")]
                 for member in archive.getmembers()
@@ -359,7 +397,21 @@ def safe_name(text):
     return re.sub(r"[^A-Za-z0-9._-]", "-", text)
 
 
-def report(job, answer, board, expected_exit, directory, prefix):
+def within_share(summary, share_bytes):
+    """`summary`, or its whole lines that fit in `share_bytes` of UTF-8 with a note line."""
+    data = summary.encode("utf-8")
+    if len(data) <= share_bytes:
+        return summary
+    note = (
+        f"\n\nThe summary stops here, at its limit of {share_bytes} bytes. "
+        "The artifact holds the log and the JUnit file."
+    )
+    end = data.rfind(b"\n", 0, share_bytes - len(note.encode("utf-8")) + 1)
+    # A cut before a newline byte is a cut between two UTF-8 characters.
+    return data[: max(end, 0)].decode("utf-8") + note
+
+
+def report(job, answer, board, expected_exit, directory, prefix, summary_share_bytes):
     """Prints and stores the result of a finished job. The exit code of the run, and the exit
     code of the step for this board."""
     result = answer["result"]
@@ -370,7 +422,7 @@ def report(job, answer, board, expected_exit, directory, prefix):
     (directory / "hilshare-results.xml").write_text(result["junit"], encoding="utf-8")
 
     print_log(log)
-    write_summary(result["summary"])
+    write_summary(within_share(result["summary"], summary_share_bytes))
     write_summary(f"Job `{job['job_id'][:8]}`. [Service status]({SERVICE_URL}).")
     if exit_code == expected_exit:
         say(f"{prefix}the run ended at exit code {exit_code}, as expected")
@@ -404,10 +456,10 @@ def obtain(tab, board, prefix, jobs):
     return job, answer
 
 
-def stored(job, answer, board, expected_exit, directory, prefix):
+def stored(job, answer, board, expected_exit, directory, prefix, summary_share_bytes):
     """`report`, with a result that is not valid as exit 26."""
     try:
-        return report(job, answer, board, expected_exit, directory, prefix)
+        return report(job, answer, board, expected_exit, directory, prefix, summary_share_bytes)
     except (KeyError, TypeError, ValueError) as error:
         raise Ended(SERVICE_NOT_AVAILABLE, f"the result is not valid: {error!r}") from error
 
@@ -424,7 +476,7 @@ def run_board(tab, board, expected_exit, directory):
     finally:
         if board in jobs:
             write_output("job-id", jobs[board]["job_id"])
-    return stored(job, answer, board, expected_exit, directory, "")
+    return stored(job, answer, board, expected_exit, directory, "", SUMMARY_LIMIT_BYTES)
 
 
 def cancel_all(jobs):
@@ -478,7 +530,13 @@ def run_boards(tab, app, boards, expected_exit, codes):
                 raise answer
             job, result = answer
             codes[board], step_codes[board] = stored(
-                job, result, board, expected_exit, directory, f"{board}: "
+                job,
+                result,
+                board,
+                expected_exit,
+                directory,
+                f"{board}: ",
+                SUMMARY_LIMIT_BYTES // len(boards),
             )
         except Ended as ended:
             codes[board] = step_codes[board] = ended.code
@@ -495,6 +553,18 @@ def run_boards(tab, app, boards, expected_exit, codes):
     return 0 if first is None else step_codes[first]
 
 
+def read_tab(app):
+    """The TAB file, at most TAB_LIMIT_BYTES."""
+    try:
+        with open(app, "rb") as file:
+            tab = file.read(TAB_LIMIT_BYTES + 1)
+    except OSError as error:
+        raise Ended(WORKFLOW_INCORRECT, f"the TAB cannot be read: {error}") from error
+    if len(tab) > TAB_LIMIT_BYTES:
+        raise Ended(REFUSED, f"the TAB is above {TAB_LIMIT_BYTES} bytes, the limit of the service")
+    return tab
+
+
 def run(app, board_text, expected_exit_text, codes):
     """The whole action. The exit code of the step. `codes` gets the exit code of each board
     that the step tried."""
@@ -505,10 +575,7 @@ def run(app, board_text, expected_exit_text, codes):
     ):
         raise Ended(WORKFLOW_INCORRECT, f"expected-exit is {expected_exit_text!r}, not 0 to 11")
     expected_exit = int(expected_exit_text)
-    try:
-        tab = Path(app).read_bytes()
-    except OSError as error:
-        raise Ended(WORKFLOW_INCORRECT, f"the TAB cannot be read: {error}") from error
+    tab = read_tab(app)
     boards = board_list(board_text, tab)
     if len(boards) > 1:
         return run_boards(tab, app, boards, expected_exit, codes)

@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 12. This document specifies the app file that HILShare accepts, the lines that a board
+Version 13. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -86,7 +86,8 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.3.1 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.4.0 clock_hz=100000000
+␞HILSHARE_KERNEL_APP_START name=my-app
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
 HILSHARE_RESULT=PASS
@@ -131,11 +132,12 @@ HILShare ignores the line. An app can print any other text.
 
 ## Kernel markers
 
-The kernel prints five lines. Each has the byte `0x1E` directly before `HILSHARE_KERNEL_`:
+The kernel prints six lines. Each has the byte `0x1E` directly before `HILSHARE_KERNEL_`:
 
 | Line | When |
 |---|---|
 | `␞HILSHARE_KERNEL_BOOT version=<v> clock_hz=<hz>` | The kernel booted. This line is mandatory. `<v>` must be the `kernel` value in the board definition. `<hz>` is the CPU clock rate in hertz |
+| `␞HILSHARE_KERNEL_APP_START name=<name>` | The process of the app ran for the first time. The kernel prints this line one time in a boot. The run does not end at this line |
 | `␞HILSHARE_KERNEL_APP_EXIT name=<name> code=<code> <statistics>` | The app exited. `code` is the completion code of the app. `code` is absent when the app ended without a completion code |
 | `␞HILSHARE_KERNEL_APP_FAULT name=<name> reason=<reason> addr=<a> pc=<p> <statistics>` | The app faulted, and the kernel stopped it |
 | `␞HILSHARE_KERNEL_APP_NOT_LOADED reason=<reason>` | The loader did not load the app, so no process ran |
@@ -156,6 +158,7 @@ prefix, with no `0x1E` before it, is an error.
 
 Each field has the form `key=value`. HILShare splits the fields as it splits a check line.
 In `name`, the kernel replaces each character of the app name outside `!`–`~` with `_`.
+The kernel writes a maximum of 64 characters of a value.
 `addr` and `pc` are `0x` and eight hexadecimal digits.
 
 Each `<statistics>` value is in bytes, unless the field is a count:
@@ -349,9 +352,14 @@ looks for the board. For all other runs, HILShare tests these conditions in this
 | An exit line and no start marker | 5 | no |
 | An exit line, a start marker and no result | 6 | no |
 | An exit line and a result | 0 for `PASS`, 1 for `FAIL` | no |
-| No exit line before the time limit, and no start marker | 5 | yes |
+| No exit line before the time limit, a start line, and no start marker | 5 | no |
+| No exit line before the time limit, no start line, and no start marker | 5 | yes |
 | No exit line before the time limit, a start marker and no result | 6 | no |
 | No exit line before the time limit, after a result | 6 | no |
+
+The start line is `HILSHARE_KERNEL_APP_START`. It shows that the process ran. Thus, an app
+that printed no start marker before the time limit had its chance, and a new attempt gives the
+same result. A kernel before version 0.4.0 prints no start line.
 
 HILShare reads the kernel memory only if two conditions are true: the board definition has
 `[transport.kernel_memory]`, and the console carried no boot line. A boot line in the
@@ -376,7 +384,8 @@ Each of these lines fails the run. HILShare does not ignore them.
 | An app marker before the start marker | The app printed results before it reported the start |
 | A second start marker | The app started two times in one boot |
 | A second boot line | The kernel started again in the middle of the run. The capture holds two runs |
+| A second start line | The kernel started the process two times in one boot |
 | A marker with no `=`, a check line that HILShare cannot read, or a result that is not `PASS` or `FAIL` | The app printed an incorrect marker |
 | An app line that starts with `HILSHARE_KERNEL_` | That prefix belongs to the kernel |
-| A kernel line that is not one of the five kernel markers | This HILShare version does not support that kernel |
+| A kernel line that is not one of the six kernel markers | This HILShare version does not support that kernel |
 | A line, a check line or a capture above its limit | The app printed too much |

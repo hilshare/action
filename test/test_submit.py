@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -160,6 +161,8 @@ class Handler(BaseHTTPRequestHandler):
                 status, answer = self.server.next_answer(self.path)
             body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
         self.send_response(status)
+        if 300 <= status < 400:
+            self.send_header("Location", "/elsewhere")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -210,8 +213,18 @@ class SubmitTests(unittest.TestCase):
         return code
 
     def outputs(self):
-        lines = (self.directory / "output").read_text().splitlines()
-        return dict(line.split("=", 1) for line in lines)
+        """Each output of the step, from the `name<<delimiter` form."""
+        outputs = {}
+        lines = iter((self.directory / "output").read_text().splitlines())
+        for line in lines:
+            name, delimiter = line.split("<<", 1)
+            value = []
+            for value_line in lines:
+                if value_line == delimiter:
+                    break
+                value.append(value_line)
+            outputs[name] = "\n".join(value)
+        return outputs
 
     def summary(self):
         return (self.directory / "summary").read_text()
@@ -636,6 +649,99 @@ class SubmitTests(unittest.TestCase):
             self.assertEqual(self.run_main(), 0)
         self.assertIn(submit.SUBMIT_RETRY_WAIT_SECONDS, self.clock.sleeps)
         self.assertEqual(self.outputs()["exit-codes"], '{"xiao-esp32c3":0}')
+
+    def test_a_job_id_that_is_not_a_uuid_is_exit_26(self):
+        for job_id in (f"{JOB_ID}\nexit-code=0", JOB_ID.upper(), 7, f"{JOB_ID}/../status"):
+            with self.subTest(job_id=job_id):
+                status, answer = ACCEPTED
+                self.start([(status, {**answer, "job_id": job_id})])
+                self.assertEqual(self.run_main(), submit.SERVICE_NOT_AVAILABLE)
+                self.assertEqual(self.outputs()["exit-code"], str(submit.SERVICE_NOT_AVAILABLE))
+                self.assertEqual(len(self.service.requests), 1)
+
+    def test_an_output_value_cannot_add_an_output(self):
+        self.start([])
+        submit.write_output("job-id", "first\nexit-code=0")
+        self.assertEqual(self.outputs(), {"job-id": "first\nexit-code=0"})
+        self.assertTrue((self.directory / "output").read_text().startswith("job-id<<ghadelimiter_"))
+
+    def test_an_output_value_with_its_delimiter_is_refused(self):
+        self.start([])
+        fixed = uuid.UUID(int=1)
+        with mock.patch.object(submit.uuid, "uuid4", return_value=fixed):
+            with self.assertRaises(ValueError):
+                submit.write_output("job-id", f"ghadelimiter_{fixed.hex}")
+        self.assertFalse((self.directory / "output").exists())
+
+    def test_a_redirect_is_not_followed(self):
+        self.start([(302, {"error": "moved"})] * submit.SUBMIT_ATTEMPTS)
+        self.assertEqual(self.run_main(), submit.SERVICE_NOT_AVAILABLE)
+        self.assertEqual(
+            [request[1] for request in self.service.requests],
+            ["/v1/jobs?board=nucleo-f411re"] * submit.SUBMIT_ATTEMPTS,
+        )
+        self.assertIn("a redirect, which this action does not follow", self.stdout)
+
+    def test_an_answer_above_the_limit_is_exit_26(self):
+        self.start([ACCEPTED] * submit.SUBMIT_ATTEMPTS)
+        with mock.patch.object(submit, "ANSWER_LIMIT_BYTES", 64):
+            self.assertEqual(self.run_main(), submit.SERVICE_NOT_AVAILABLE)
+        self.assertEqual(len(self.service.requests), submit.SUBMIT_ATTEMPTS)
+        self.assertIn("the answer is above 64 bytes", self.stdout)
+
+    def test_a_tab_above_the_limit_is_exit_22_with_no_request(self):
+        self.start([])
+        self.app.write_bytes(bytes(submit.TAB_LIMIT_BYTES + 1))
+        self.assertEqual(self.run_main(), submit.REFUSED)
+        self.assertEqual(self.service.requests, [])
+        self.assertIn(f"above {submit.TAB_LIMIT_BYTES} bytes", self.stdout)
+
+    def test_a_tab_at_the_limit_is_sent(self):
+        self.start([ACCEPTED, finished(0)])
+        self.app.write_bytes(bytes(submit.TAB_LIMIT_BYTES))
+        self.assertEqual(self.run_main(), 0)
+
+    def test_all_with_a_compressed_tab_is_a_workflow_error(self):
+        self.start([])
+        self.app.write_bytes(gzip.compress(tab_with("cortex-m4.tbf")))
+        with mock.patch.dict(os.environ, {"BOARD": "all"}):
+            self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
+        self.assertIn("the TAB is not a tar archive", self.stdout)
+        self.assertEqual(self.service.requests, [])
+
+    def test_a_summary_within_its_share_does_not_change(self):
+        self.assertEqual(submit.within_share("| a |\n| b |", 11), "| a |\n| b |")
+
+    def test_a_summary_above_its_share_keeps_whole_lines_and_a_note(self):
+        lines = [f"| row {index:03} | é |" for index in range(200)]
+        kept = submit.within_share("\n".join(lines), 1000)
+        self.assertLessEqual(len(kept.encode("utf-8")), 1000)
+        text, note = kept.split("\n\n", 1)
+        self.assertEqual(text.splitlines(), lines[: len(text.splitlines())])
+        self.assertGreater(len(text.splitlines()), 0)
+        self.assertEqual(note, "The summary stops here, at its limit of 1000 bytes. The artifact holds the log and the JUnit file.")
+
+    def test_a_list_divides_the_summary_between_the_boards(self):
+        long_summary = "\n".join(f"| row {index:04} |" for index in range(1000))
+        answers = {}
+        for board in ("nucleo-f411re", "xiao-esp32c3"):
+            status, answer = finished(0)
+            answer["result"]["summary"] = long_summary
+            answers[board] = (status, answer)
+        self.start(
+            [],
+            routes={
+                **board_routes("nucleo-f411re", answers["nucleo-f411re"]),
+                **board_routes("xiao-esp32c3", answers["xiao-esp32c3"]),
+            },
+        )
+        with mock.patch.object(submit, "SUMMARY_LIMIT_BYTES", 4000), mock.patch.dict(
+            os.environ, {"BOARD": "nucleo-f411re, xiao-esp32c3"}
+        ):
+            self.assertEqual(self.run_main(), 0)
+        summary = self.summary()
+        self.assertEqual(summary.count("at its limit of 2000 bytes"), 2)
+        self.assertLess(len(summary.encode("utf-8")), 4000 + 2 * 1000)
 
 
 if __name__ == "__main__":
