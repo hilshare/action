@@ -12,7 +12,7 @@ The app decides pass or fail. [SPECS.md](SPECS.md) gives the lines that an app m
 The boards are an ST Nucleo-F411RE, a Raspberry Pi Pico 2, a Seeed Studio XIAO ESP32-C3, a Nordic
 nRF52840-DK and an ST Nucleo-H753ZI, each with a HILShare Tock kernel. Each run is an unprivileged
 Tock process. The
-[status page](https://hilshare.anmolkathail.workers.dev) shows the boards and the queue.
+[status page](https://hilshare.dev) shows the boards and the queue.
 
 | Board | Core | TBF names, in order |
 |---|---|---|

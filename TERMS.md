@@ -1,6 +1,6 @@
 # The terms of the HILShare service
 
-These terms apply to the HILShare service at https://hilshare.anmolkathail.workers.dev. Anmol
+These terms apply to the HILShare service at https://hilshare.dev. Anmol
 Kathail operates the service. A submission of a job accepts these terms.
 
 ## The service

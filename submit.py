@@ -24,7 +24,7 @@ from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
 
-SERVICE_URL = "https://hilshare.anmolkathail.workers.dev"
+SERVICE_URL = "https://hilshare.dev"
 OIDC_AUDIENCE = "hilshare"
 # Cloudflare can refuse the default User-Agent of urllib.
 USER_AGENT = "hilshare-action/1"
