@@ -5,7 +5,7 @@ Kathail operates the service. A submission of a job accepts these terms.
 
 ## The service
 
-- The service is free, and it has no warranty. It runs on three boards on one host, and it can stop
+- The service is free, and it has no warranty. It runs on five boards on one host, and it can stop
   at any time.
 - A result is advisory. Do not use a result as the only check on code that can cause harm.
 - The operator can refuse any job and any account, with no notice.
@@ -35,7 +35,8 @@ Kathail operates the service. A submission of a job accepts these terms.
 
 The status page and its JSON form at `/v1/status` are public. They show the first 8 characters of
 each job ID, the host, the board, the times, the wait, the exit code, the number of installs and the
-counts of the last 24 hours. They show no repository name and no owner.
+counts of the last 24 hours, and the all-time totals of runs and users. They show no repository
+name and no owner.
 
 Cloudflare carries each request and holds the data of the service. GitHub issues the OIDC token and
 the account data.

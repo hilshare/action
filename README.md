@@ -139,7 +139,7 @@ first board, in list order, that did not give `expected-exit`.
 | 23 | The host lost the job. Run the job again |
 | 24 | The job did not reach the board in 60 minutes |
 | 25 | The job ended with no result: it expired, or it was cancelled |
-| 26 | The service did not answer |
+| 26 | The service did not answer, or Cloudflare stopped it at its spending limit (error 1103). Run the job again later |
 | 27 | The workflow is incorrect: no `id-token: write`, no TAB, an empty `board`, a board named two times, an incorrect `expected-exit`, or no `python3` on the runner. With `all`: a file that is not a TAB, or a TAB with no TBF of a board |
 | 28 | The run gave 0, and `expected-exit` is not 0 |
 | 29 | The owner submitted its 60 jobs of the day |

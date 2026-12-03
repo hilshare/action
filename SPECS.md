@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 14. This document specifies the app file that HILShare accepts, the lines that a board
+Version 15. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -95,7 +95,7 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.4.0 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.4.1 clock_hz=100000000
 ␞HILSHARE_KERNEL_APP_START name=my-app
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
@@ -117,8 +117,10 @@ HILSHARE_RESULT=PASS
 | A line | 16384 bytes |
 | A check line | 64 fields, with `name` and `status` |
 | A capture | 16777216 bytes |
+| Check lines | 4096 in a run |
+| `HILSHARE_<KEY>=<value>` lines | 128 in a run |
 
-A line above its limit is an error, but HILShare still reads a kernel line at its end.
+A line above its limit, a check line after the 4096th, or a key line after the 128th is an error, but HILShare still reads a kernel line at its end.
 
 ## Line cleanup
 
@@ -278,6 +280,12 @@ On the Raspberry Pi Pico 2, TIMER0 counts the ticks at 1000000 hertz, so the cou
 approximately 71.6 minutes. TIMER0 stops while the debugger halts the core (`DBGPAUSE`), as
 the cycle counter does.
 
+On the nRF52840-DK, the alarm counts the ticks at 8388608 hertz, so the count wraps after
+approximately 512 seconds.
+
+On the Nucleo-H753ZI, TIM2 counts the ticks at 1000000 hertz, so the count wraps after
+approximately 71.6 minutes.
+
 ## App markers
 
 Two markers are mandatory.
@@ -343,6 +351,16 @@ the first pass of a section includes the cache fill.
 On the Raspberry Pi Pico 2, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so it
 wraps after approximately 28.6 seconds at 150 MHz. The core runs code from QSPI flash through
 the XIP cache, so the first pass of a section includes the cache fill.
+
+On the Nucleo-F411RE, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so it wraps after
+approximately 42.9 seconds at 100 MHz.
+
+On the nRF52840-DK, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so it wraps after
+approximately 67.1 seconds at 64 MHz.
+
+On the Nucleo-H753ZI, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so it wraps after
+approximately 10.7 seconds at 400 MHz. A run has 10 s, so one section of a run can hold one wrap
+at most.
 
 `SKIP` shows that the app did not run that check. It is not a failure. The verdict comes
 from `HILSHARE_RESULT` only. HILShare does not count the check statuses to get the verdict.
