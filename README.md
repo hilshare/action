@@ -148,7 +148,7 @@ first board, in list order, that did not give `expected-exit`.
 
 | Limit | Value |
 |---|---|
-| TAB | 1 MiB |
+| TAB | 1 MiB. An Arm TBF pads to a power of two, so the TBFs of a large app for five boards can pass this limit. Then build one TAB for each board, and run one step for each TAB |
 | A run | 10 s from the boot line to the exit line. An app with no start marker gets 3 attempts if the kernel printed no start line, and 1 attempt, at exit code 5, after a start line. The start line is `␞HILSHARE_KERNEL_APP_START`. [SPECS.md](SPECS.md) gives each case |
 | Log, JUnit file, summary | 1 MiB each. Above this limit, the service keeps the first part of the file, and a line in the file says so. The exit code does not change |
 | Step summary | 1000000 bytes, in equal parts for the boards of the step. Above its part, the summary of a board stops at a whole line, with a note |
