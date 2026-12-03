@@ -34,7 +34,7 @@ README_URL = "https://github.com/hilshare/action#exit-codes"
 WAIT_LIMIT_SECONDS = 3600
 # An outage of a host and a full queue often end soon, so a refusal waits this long.
 BOARD_WAIT_LIMIT_SECONDS = 600
-SUBMIT_AGAIN_WAIT_SECONDS = 30
+SUBMIT_AGAIN_WAIT_SECONDS = 10
 SUBMIT_ATTEMPTS = 3
 SUBMIT_RETRY_WAIT_SECONDS = 30
 SUBMIT_TIMEOUT_SECONDS = 60

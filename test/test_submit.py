@@ -308,7 +308,7 @@ class SubmitTests(unittest.TestCase):
         }
         for error, (status, code) in cases.items():
             with self.subTest(error=error):
-                self.start([refusal(status, error, "the sentence")] * 30)
+                self.start([refusal(status, error, "the sentence")] * 100)
                 self.assertEqual(self.run_main(), code)
                 self.assertEqual(self.outputs()["exit-code"], str(code))
                 self.assertIn("the sentence", self.stdout)
@@ -325,11 +325,11 @@ class SubmitTests(unittest.TestCase):
             ]
         )
         self.assertEqual(self.run_main(), 0)
-        self.assertEqual(self.clock.sleeps[:3], [30, 30, 30])
+        self.assertEqual(self.clock.sleeps[:3], [submit.SUBMIT_AGAIN_WAIT_SECONDS] * 3)
         self.assertEqual(self.service.requests[3][2], "Bearer token-4")
 
     def test_a_long_outage_stops_at_the_board_wait_limit(self):
-        self.start([refusal(503, "board_offline")] * 30)
+        self.start([refusal(503, "board_offline")] * 100)
         self.assertEqual(self.run_main(), submit.BOARD_NOT_AVAILABLE)
         self.assertLess(self.clock.now, submit.BOARD_WAIT_LIMIT_SECONDS)
 
@@ -345,10 +345,10 @@ class SubmitTests(unittest.TestCase):
             [request[2] for request in self.service.requests[:3]],
             ["Bearer token-1", "Bearer token-2", "Bearer token-3"],
         )
-        self.assertEqual(self.clock.sleeps[:2], [30, 30])
+        self.assertEqual(self.clock.sleeps[:2], [submit.SUBMIT_AGAIN_WAIT_SECONDS] * 2)
 
     def test_owner_busy_stops_at_the_wait_limit(self):
-        self.start([refusal(409, "owner_busy")] * 200)
+        self.start([refusal(409, "owner_busy")] * 400)
         self.assertEqual(self.run_main(), submit.WAIT_LIMIT)
         self.assertLess(self.clock.now, submit.WAIT_LIMIT_SECONDS)
 
