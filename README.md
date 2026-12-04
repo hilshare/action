@@ -8,6 +8,8 @@ board. The action then prints what the board printed, and exits with the exit co
 The app decides pass or fail. [SPECS.md](SPECS.md) gives the lines that an app must print. The
 [Rust template](https://github.com/hilshare/template-rust) and the
 [C++ template](https://github.com/hilshare/template-cpp) are the fastest way to start.
+[hilshare/examples](https://github.com/hilshare/examples) has six apps made from the templates,
+each with a library, on the five boards.
 
 The boards are an ST Nucleo-F411RE, a Raspberry Pi Pico 2, a Seeed Studio XIAO ESP32-C3, a Nordic
 nRF52840-DK and an ST Nucleo-H753ZI, each with a HILShare Tock kernel. Each run is an unprivileged
