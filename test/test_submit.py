@@ -61,7 +61,7 @@ def finished(exit_code, junit=PASS_JUNIT, log=b"text\r\n"):
         "installs": 1,
         "log_base64": base64.b64encode(log).decode(),
         "junit": junit,
-        "summary": f"### HILShare — exit {exit_code}",
+        "summary": f"### HILShare — exit {exit_code}\n\nThe summary of the board.",
     }
     return (200, {"state": "finished", "position": None, "poll_after_seconds": None, "result": result})
 
@@ -250,7 +250,10 @@ class SubmitTests(unittest.TestCase):
         directory = Path(outputs["directory"])
         self.assertEqual((directory / "hilshare.log").read_bytes(), b"text\r\n")
         self.assertEqual((directory / "hilshare-results.xml").read_text(), PASS_JUNIT)
-        self.assertIn("### HILShare — exit 0", self.summary())
+        summary = self.summary()
+        self.assertTrue(summary.startswith("### HILShare: nucleo-f411re PASS (exit 0)\n"), summary)
+        self.assertIn("The summary of the board.", summary)
+        self.assertNotIn("### HILShare — exit 0", summary)
         self.assertNotIn("::error::", self.stdout)
 
     def test_each_request_carries_its_credential(self):
@@ -325,7 +328,7 @@ class SubmitTests(unittest.TestCase):
                 self.assertEqual(self.outputs()["exit-code"], str(code))
                 if code == submit.REFUSED:
                     self.assertIn("the sentence", self.stdout)
-                self.assertIn("NOT RUN", self.summary())
+                self.assertIn("### HILShare: couldn't run on nucleo-f411re", self.summary())
 
     def test_a_short_outage_submits_again_with_a_new_token(self):
         self.start(
@@ -514,11 +517,12 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(outputs["exit-codes"], '{"nucleo-f411re":0,"xiao-esp32c3":0}')
         self.assertEqual(outputs["exit-code"], "0")
         self.assertEqual(outputs["job-id"], f"{job_id_of('nucleo-f411re')},{job_id_of('xiao-esp32c3')}")
-        self.assertEqual(outputs["artifact-name"], "hilshare-my-app-boards")
+        self.assertEqual(outputs["artifact-name"], "hilshare-my-app-nucleo-f411re-xiao-esp32c3")
         directory = Path(outputs["directory"])
         self.assertTrue((directory / "my-app-nucleo-f411re" / "hilshare.log").exists())
         self.assertTrue((directory / "my-app-xiao-esp32c3" / "hilshare.log").exists())
-        self.assertLess(self.stdout.index("nucleo\n"), self.stdout.index("xiao\n"))
+        self.assertIn("nucleo\n", self.stdout)
+        self.assertIn("xiao\n", self.stdout)
 
     def test_the_boards_of_a_list_wait_in_the_service_at_one_time(self):
         self.start(
@@ -644,14 +648,14 @@ class SubmitTests(unittest.TestCase):
         self.app.write_bytes(tab_with("cortex-m0.tbf"))
         with mock.patch.dict(os.environ, {"BOARD": "all"}):
             self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
-        self.assertIn("no board can run your app file. It holds cortex-m0", self.stdout)
+        self.assertIn("none of the boards can run your app file. It has cortex-m0", self.stdout)
 
     def test_all_with_a_file_that_is_not_a_tar_archive_is_a_workflow_error(self):
         self.start([])
         self.app.write_bytes(b"tab")
         with mock.patch.dict(os.environ, {"BOARD": "all"}):
             self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
-        self.assertIn("your app file is not a TAB", self.stdout)
+        self.assertIn("your app file isn't a TAB", self.stdout)
         self.assertEqual(self.service.requests, [])
 
     def test_all_waits_for_the_status_data(self):
@@ -699,7 +703,7 @@ class SubmitTests(unittest.TestCase):
         event.write_text(json.dumps({"pull_request": {"head": {"repo": {"full_name": "fork/repository"}}}}))
         os.environ.update({"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event)})
         self.assertEqual(self.run_main(), 0)
-        self.assertIn("::notice::No board run here", self.stdout)
+        self.assertIn("::notice::The boards didn't run", self.stdout)
         outputs = self.outputs()
         self.assertEqual(outputs["exit-code"], "")
         self.assertEqual(outputs["exit-codes"], "{}")
@@ -710,14 +714,14 @@ class SubmitTests(unittest.TestCase):
         self.without_token()
         os.environ["GITHUB_ACTOR"] = "dependabot[bot]"
         self.assertEqual(self.run_main(), 0)
-        self.assertIn("::notice::No board run here", self.stdout)
+        self.assertIn("::notice::The boards didn't run", self.stdout)
 
     # The wait message.
 
     def test_a_wait_prints_one_time_then_each_minute(self):
         self.start([refusal(409, "owner_busy")] * 13 + [ACCEPTED, finished(0)])
         self.assertEqual(self.run_main(), 0)
-        self.assertEqual(self.stdout.count("waiting: another job of this account"), 1)
+        self.assertEqual(self.stdout.count("waiting: another job of your account"), 1)
         self.assertEqual(self.stdout.count("still waiting after 1 min"), 1)
 
     # The end lines and the log groups.
@@ -727,7 +731,7 @@ class SubmitTests(unittest.TestCase):
         answer.update({"started_at": "2026-12-04T10:00:00Z", "ended_at": "2026-12-04T10:00:12Z"})
         return status, answer
 
-    def test_each_board_prints_one_end_line_before_the_logs(self):
+    def test_each_board_prints_one_end_line_before_its_log(self):
         self.start(
             [],
             routes={**board_routes("nucleo-f411re", self.timed(0)), **board_routes("xiao-esp32c3", self.timed(0))},
@@ -736,14 +740,14 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(self.run_main(), 0)
         line = "hilshare: nucleo-f411re: PASS (exit 0) in 12 s"
         self.assertEqual(self.stdout.count(line), 1)
-        self.assertLess(self.stdout.index(line), self.stdout.index("::stop-commands::"))
+        self.assertLess(self.stdout.index(line), self.stdout.index("::group::nucleo-f411re"))
 
     BOOT_LOG = b"# hilshare 0.16.0\n\x1eHILSHARE_KERNEL_BOOT version=0.4.1\nHILSHARE_RESULT=PASS\n"
 
     def test_a_board_that_passed_has_its_log_in_one_closed_group(self):
         self.start([ACCEPTED, finished(0, log=self.BOOT_LOG)])
         self.run_main()
-        self.assertIn("::group::nucleo-f411re: PASS (exit 0): the board log", self.stdout)
+        self.assertIn("::group::nucleo-f411re: PASS (exit 0) (the board log)", self.stdout)
         self.assertEqual(self.stdout.count("::endgroup::"), 1)
 
     def test_a_failed_board_groups_only_the_lines_before_the_boot_line(self):
@@ -785,45 +789,66 @@ class SubmitTests(unittest.TestCase):
         summary = self.summary()
         self.assertEqual(summary.count("<details><summary><strong>"), 2)
         self.assertNotIn("<details open>", summary)
-        self.assertEqual(summary.count("[The live status of the boards]"), 1)
-        self.assertIn("### HILShare: 2 of 2 boards passed", summary)
+        self.assertEqual(summary.count("[Board status]"), 1)
+        self.assertIn("### HILShare: all 2 boards passed", summary)
 
     def test_a_failed_board_has_an_open_block(self):
         self.two_boards(finished(1, FAIL_JUNIT), finished(0))
         self.assertEqual(self.run_main(), 1)
         self.assertIn("<details open><summary><strong>nucleo-f411re</strong>: FAIL (exit 1)", self.summary())
 
-    def test_the_job_link_goes_to_the_row(self):
+    def test_the_summary_ends_with_one_status_link(self):
         self.start([ACCEPTED, finished(0)])
         self.run_main()
-        self.assertIn(f"Job [`0b0d9c8e`]({self.service.url()}/#job-0b0d9c8e).", self.summary())
-        self.assertEqual(self.summary().count("[The live status of the boards]"), 1)
+        self.assertTrue(self.summary().endswith(f"[Board status]({self.service.url()})\n"), self.summary())
+
+    def test_a_list_counts_the_boards_that_could_not_run(self):
+        self.start(
+            [],
+            routes={**board_routes("nucleo-f411re", finished(0)), "xiao-esp32c3": [refusal(503, "board_offline")]},
+        )
+        os.environ.update({"BOARD": "nucleo-f411re, xiao-esp32c3", "SERVICE_FAILURE": "warn"})
+        self.assertEqual(self.run_main(), 0)
+        self.assertIn("### HILShare: 1 of 2 boards passed, 1 couldn't run\n", self.summary())
 
     @staticmethod
     def junit_with(*checks):
-        cases = "".join(
-            f'<testcase name="{name}"><system-out>HILSHARE_CHECK name=x status=PASS us={us}</system-out></testcase>'
-            for name, us in checks
-        )
+        """A JUnit file of (name, us) or (name, us, budget_us, failed) checks."""
+        cases = ""
+        for check in checks:
+            name, us = check[:2]
+            budget = f" budget_us={check[2]}" if len(check) > 2 else ""
+            failure = '<failure message="over budget"/>' if len(check) > 3 and check[3] else ""
+            cases += (
+                f'<testcase name="{name}">{failure}<system-out>HILSHARE_CHECK name=x status=PASS '
+                f"us={us}{budget}</system-out></testcase>"
+            )
         return f'<?xml version="1.0"?><testsuites><testsuite>{cases}</testsuite></testsuites>'
 
     def test_a_list_gives_a_cross_board_table(self):
         self.two_boards(finished(0, self.junit_with(("crc32", "12.95"))), finished(0, self.junit_with(("crc32", "31.13"))))
         self.assertEqual(self.run_main(), 0)
-        self.assertIn("| crc32 | 12.95 µs ✅ (limit 15) | 31.13 µs ✅ (limit 35) |", self.summary())
+        self.assertIn("| crc32 | 12.95 µs | 31.13 µs |", self.summary())
 
-    def test_the_limit_has_no_float_error(self):
-        self.assertEqual(submit.table_cell(("✅", "10.00")), "10.00 µs ✅ (limit 11)")
+    def test_a_failed_check_shows_its_own_budget(self):
+        table = submit.cross_board_table(["a"], {"a": self.junit_with(("crc32", "23.64", "10", True))})
+        self.assertIn("| crc32 | **FAIL** 23.64 µs (budget 10 µs) |", table)
+
+    def test_a_name_on_two_lines_gives_two_rows(self):
+        table = submit.cross_board_table(
+            ["a"], {"a": self.junit_with(("crc32", "1.00", "1", True), ("crc32", "2.00"))}
+        )
+        self.assertIn("| crc32 | **FAIL** 1.00 µs (budget 1 µs) |\n| crc32 (2) | 2.00 µs |", table)
 
     def test_a_check_missing_on_a_board_gives_a_dash(self):
         table = submit.cross_board_table(
             ["a", "b"], {"a": self.junit_with(("crc32", "1.00")), "b": self.junit_with(("sort", "2.00"))}
         )
-        self.assertIn("| crc32 | 1.00 µs ✅ (limit 2) | - |", table)
+        self.assertIn("| crc32 | 1.00 µs | - |", table)
 
-    def test_a_us_that_is_not_a_number_gives_only_the_mark(self):
+    def test_a_us_that_is_not_a_number_gives_only_the_status(self):
         table = submit.cross_board_table(["a"], {"a": self.junit_with(("crc32", "abc"))})
-        self.assertIn("| crc32 | ✅ |", table)
+        self.assertIn("| crc32 | pass |", table)
 
     def test_a_check_name_cannot_add_html_to_the_table(self):
         junit = '<?xml version="1.0"?><testsuites><testsuite><testcase name="&lt;b&gt;|x"/></testsuite></testsuites>'
@@ -857,25 +882,40 @@ class SubmitTests(unittest.TestCase):
         self.two_boards(finished(0), finished(0))
         self.run_main()
         summary = self.summary()
-        self.assertIn("All 2 boards passed! 🎉", summary)
+        self.assertIn("All 2 boards passed. If HILShare helped you", summary)
         self.assertEqual(summary.count("img.shields.io/badge/tested_on-HILShare"), 1)
+
+    def test_the_share_line_comes_once_in_a_job(self):
+        self.start([])
+        self.assertIn("If HILShare helped you", submit.share_lines(2))
+        self.assertEqual(submit.share_lines(2), "")
 
     def test_a_failed_board_gives_no_share_line(self):
         self.two_boards(finished(1, FAIL_JUNIT), finished(0))
         self.run_main()
-        self.assertNotIn("passed! 🎉", self.summary())
+        self.assertNotIn("If HILShare helped you", self.summary())
 
     def test_exit_1_soon_after_a_kernel_change_gives_the_kernel_line(self):
         self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
+        os.environ["BOARD"] = "nucleo-h753zi"
+        self.app.write_bytes(tab_with("cortex-m7.tbf"))
         with mock.patch.object(submit, "today", return_value=date(2026, 12, 10)):
             self.run_main()
-        self.assertIn("changed to 0.4.1 on 2026-12-03", self.summary())
+        self.assertIn("the kernel of nucleo-h753zi to 0.4.2 on 2026-12-05", self.summary())
+
+    def test_exit_1_on_a_board_without_the_kernel_change_gives_no_kernel_line(self):
+        self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
+        with mock.patch.object(submit, "today", return_value=date(2026, 12, 10)):
+            self.run_main()
+        self.assertNotIn("Heads up", self.summary())
 
     def test_exit_1_long_after_a_kernel_change_gives_no_kernel_line(self):
         self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
-        with mock.patch.object(submit, "today", return_value=date(2026, 12, 18)):
+        os.environ["BOARD"] = "nucleo-h753zi"
+        self.app.write_bytes(tab_with("cortex-m7.tbf"))
+        with mock.patch.object(submit, "today", return_value=date(2026, 12, 20)):
             self.run_main()
-        self.assertNotIn("changed to 0.4.1", self.summary())
+        self.assertNotIn("Heads up", self.summary())
 
     # The input service-failure.
 
@@ -894,8 +934,16 @@ class SubmitTests(unittest.TestCase):
         )
         os.environ.update({"BOARD": "nucleo-f411re, xiao-esp32c3", "SERVICE_FAILURE": "warn"})
         self.assertEqual(self.run_main(), 1)
-        self.assertIn("::warning::xiao-esp32c3: no board result (exit 21)", self.stdout)
+        self.assertIn("::warning::xiao-esp32c3: no result because of a problem on my side (exit 21)", self.stdout)
         self.assertEqual(self.outputs()["exit-codes"], '{"nucleo-f411re":1,"xiao-esp32c3":21}')
+
+    def test_warn_turns_a_fault_of_the_host_into_a_warning(self):
+        self.start([ACCEPTED, finished(4)])
+        os.environ["SERVICE_FAILURE"] = "warn"
+        self.assertEqual(self.run_main(), 0)
+        self.assertIn("::warning::nucleo-f411re: no result because of a problem on my side (exit 4)", self.stdout)
+        self.assertNotIn("::error::", self.stdout)
+        self.assertEqual(self.outputs()["exit-code"], "4")
 
     def test_fail_is_the_default(self):
         self.start([refusal(503, "board_paused")])
@@ -944,7 +992,7 @@ class SubmitTests(unittest.TestCase):
         self.app.write_bytes(bytes(submit.TAB_LIMIT_BYTES + 1))
         self.assertEqual(self.run_main(), submit.REFUSED)
         self.assertEqual(self.service.requests, [])
-        self.assertIn(f"above {submit.TAB_LIMIT_BYTES} bytes", self.stdout)
+        self.assertIn(f"over {submit.TAB_LIMIT_BYTES} bytes", self.stdout)
 
     def test_a_tab_at_the_limit_is_sent(self):
         self.start([ACCEPTED, finished(0)])
@@ -957,7 +1005,7 @@ class SubmitTests(unittest.TestCase):
         self.app.write_bytes(gzip.compress(tab_with("cortex-m4.tbf")))
         with mock.patch.dict(os.environ, {"BOARD": "all"}):
             self.assertEqual(self.run_main(), submit.WORKFLOW_INCORRECT)
-        self.assertIn("your app file is not a TAB", self.stdout)
+        self.assertIn("your app file isn't a TAB", self.stdout)
         self.assertEqual(self.service.requests, [])
 
     def test_a_summary_within_its_share_does_not_change(self):
@@ -970,7 +1018,7 @@ class SubmitTests(unittest.TestCase):
         text, note = kept.split("\n\n", 1)
         self.assertEqual(text.splitlines(), lines[: len(text.splitlines())])
         self.assertGreater(len(text.splitlines()), 0)
-        self.assertEqual(note, "The summary stops here, at its limit of 1000 bytes. The artifact holds the log and the JUnit file.")
+        self.assertEqual(note, "The summary stops here, at its limit of 1000 bytes. The artifact has the full log and the JUnit file.")
 
     def test_a_list_divides_the_summary_between_the_boards(self):
         long_summary = "\n".join(f"| row {index:04} |" for index in range(1000))

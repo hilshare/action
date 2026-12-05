@@ -8,7 +8,6 @@ import base64
 import html
 import io
 import json
-import math
 import os
 import re
 import secrets
@@ -23,7 +22,6 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ElementTree
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
@@ -43,10 +41,11 @@ DAILY_LIMIT_RUNS = 60
 # At this count or fewer, the step gives a notice.
 LOW_RUNS_COUNT = 10
 WAIT_MESSAGE_INTERVAL_SECONDS = 60
-# The last kernel change of the boards. Each kernel release note changes these three values.
-KERNEL_CHANGE_VERSION = "0.4.1"
-KERNEL_CHANGE_DATE = "2026-12-03"
-KERNEL_CHANGE_URL = "https://github.com/hilshare/action/releases/tag/v1.4.1"
+# The last kernel change of the boards. Each kernel release note changes these four values.
+KERNEL_CHANGE_VERSION = "0.4.2"
+KERNEL_CHANGE_DATE = "2026-12-05"
+KERNEL_CHANGE_URL = "https://github.com/hilshare/action/releases/tag/v1.5.1"
+KERNEL_CHANGE_BOARDS = ("nucleo-h753zi",)
 KERNEL_CHANGE_DAYS = 14
 
 # From the start of the step, in the queue and on owner_busy.
@@ -90,22 +89,23 @@ SERVICE_NOT_AVAILABLE = 26
 WORKFLOW_INCORRECT = 27
 UNEXPECTED_PASS = 28
 DAILY_LIMIT = 29
-# The exit codes that do not come from the app. `service-failure: warn` turns them into a warning.
-SERVICE_FAILURE_CODES = {20, 21, 23, 24, 25, 26, 29}
+# The exit codes of a problem on the side of the host or the service, not of the app.
+# `service-failure: warn` turns them into a warning.
+SERVICE_FAILURE_CODES = {3, 4, 8, 10, 11, 20, 21, 23, 24, 25, 26, 29}
 # A plain meaning of each exit code of the harness.
 EXIT_MEANINGS = {
     0: "pass",
     1: "a check failed",
-    2: "the app file does not fit the board",
-    3: "the console of the board failed",
-    4: "the install on the board failed",
-    5: "the app did not start",
-    6: "the app did not finish",
-    7: "the app printed a line that HILShare cannot read",
-    8: "no attempt gave a result",
+    2: "the app doesn't fit the board",
+    3: "the console of the board failed, a problem on my side",
+    4: "the install on the board failed, a problem on my side",
+    5: "the app didn't start",
+    6: "the app didn't finish",
+    7: "the app printed a line that HILShare can't read",
+    8: "no attempt gave a result, a problem on my side",
     9: "the app crashed",
-    10: "the board has the wrong kernel",
-    11: "the kernel crashed",
+    10: "the board has the wrong kernel, a problem on my side",
+    11: "the kernel crashed, a problem on my side",
 }
 
 JOB_KEYS = ("job_id", "job_token", "poll_after_seconds")
@@ -115,26 +115,24 @@ BOARD_ERRORS = {"board_offline", "board_missing", "board_paused"}
 WAIT_ERRORS = {"board_offline", "board_missing", "queue_full"}
 TRANSIENT_ERRORS = {"key_set_unavailable", "account_lookup_failed", "internal_error"}
 WAIT_TEXTS = {
-    "owner_busy": "another job of this account is on {board} or in its queue, and the service runs one at a time",
-    "board_offline": "{board} is offline (the Pi can be off); this step tries again for up to 10 minutes",
-    "board_missing": "the host cannot see {board}; this step tries again for up to 10 minutes",
-    "queue_full": "the queue of {board} is full; this step tries again for up to 10 minutes",
+    "owner_busy": "another job of your account is on {board} or waiting for it, and each account gets one at a time",
+    "board_offline": "{board} is offline right now (the Pi might be off). Trying again for up to 10 minutes",
+    "board_missing": "the Pi can't see {board} right now. Trying again for up to 10 minutes",
+    "queue_full": "the queue of {board} is full. Trying again for up to 10 minutes",
 }
 FORK_NOTICE = (
-    "No board run here: GitHub does not let a pull request from a fork or from Dependabot use "
-    "the boards. The boards run after the merge."
+    "The boards didn't run: GitHub gives no sign-in token to a pull request from a fork or from "
+    "Dependabot, so this green check doesn't mean the boards ran. They run after the merge."
 )
 # The kernel boot line, as printable() shows it.
 BOOT_MARKER = "␞HILSHARE_KERNEL_BOOT"
 US_VALUE = re.compile(r"[0-9]+(\.[0-9]+)?")
-MARKS = {"pass": "✅", "fail": "❌", "skip": "⏭️"}
-LIMIT_FACTOR = Decimal("1.1")
 
 CONTROL_CHARACTERS = re.compile("[\x00-\x08\x0b-\x1f\x7f]")
 ALL_BOARDS = "all"
 BOARD_SEPARATOR = re.compile(r"[\s,]+")
-# Each board of a list has its own thread, and each line goes out whole.
-PRINT_LOCK = threading.Lock()
+# Each board of a list has its own thread, and each line or log group goes out whole.
+PRINT_LOCK = threading.RLock()
 
 
 class Ended(Exception):
@@ -234,7 +232,8 @@ def send(method, url, credential=None, body=None, timeout_seconds=POLL_TIMEOUT_S
 
 
 NO_TOKEN_SENTENCE = (
-    "this job cannot get a sign-in token from GitHub; add `permissions: id-token: write` to the job"
+    "this job can't get a sign-in token from GitHub. Add the line id-token: write under "
+    "permissions: in your workflow"
 )
 
 
@@ -271,7 +270,7 @@ def oidc_token():
     request_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
     status, answer = send("GET", f"{url}&audience={OIDC_AUDIENCE}", request_token)
     if status != 200 or not answer.get("value"):
-        raise Unavailable(f"GitHub did not give a sign-in token (HTTP {status})")
+        raise Unavailable(f"GitHub didn't give a sign-in token (HTTP {status})")
     return answer["value"]
 
 
@@ -280,27 +279,27 @@ def refusal_ended(error, message, board, waited):
     board wait limit."""
     minutes = BOARD_WAIT_LIMIT_SECONDS // 60
     if error == "queue_full":
-        return Ended(QUEUE_FULL, f"the queue of {board} stayed full for {minutes} minutes. Run the job again later")
+        return Ended(QUEUE_FULL, f"the queue of {board} stayed full for {minutes} minutes. Try again later")
     if error == "board_offline":
         state = f"stayed offline for {minutes} minutes" if waited else "is offline"
         return Ended(
             BOARD_NOT_AVAILABLE,
-            f"{board} {state}. The Pi can be off; {SERVICE_URL} shows the boards. Run the job again later",
+            f"{board} {state}. The Pi might be off, and {SERVICE_URL} shows the boards. Try again later",
         )
     if error == "board_missing":
-        seen = f"could not see {board} for {minutes} minutes" if waited else f"cannot see {board}"
-        return Ended(BOARD_NOT_AVAILABLE, f"the host {seen}. Run the job again later")
+        seen = f"couldn't see {board} for {minutes} minutes" if waited else f"can't see {board}"
+        return Ended(BOARD_NOT_AVAILABLE, f"the Pi {seen}. Try again later")
     if error == "board_paused":
         return Ended(
             BOARD_NOT_AVAILABLE,
-            f"{board} is paused after a kernel crash, until I look at it. {SERVICE_URL} shows the boards",
+            f"{board} is paused after a kernel crash until I take a look. {SERVICE_URL} shows the boards",
         )
     if error == "daily_limit":
         return Ended(
             DAILY_LIMIT,
-            f"this account used its {DAILY_LIMIT_RUNS} runs of today. The count starts again at 00:00 UTC",
+            f"your account used all {DAILY_LIMIT_RUNS} runs for today. The count resets at 00:00 UTC",
         )
-    return Ended(REFUSED, f"the service did not accept the job ({error}): {message}")
+    return Ended(REFUSED, f"the service didn't accept the job ({error}): {message}")
 
 
 def submit(tab, board, deadline, prefix="", warn=False, remaining=None):
@@ -317,17 +316,17 @@ def submit(tab, board, deadline, prefix="", warn=False, remaining=None):
             error = answer.get("error")
             if status == 201 and all(answer.get(key) for key in JOB_KEYS):
                 if not isinstance(answer["job_id"], str) or not JOB_ID.fullmatch(answer["job_id"]):
-                    raise Ended(SERVICE_NOT_AVAILABLE, "the service gave a job ID that is not valid")
+                    raise Ended(SERVICE_NOT_AVAILABLE, "the service sent a job ID that isn't valid")
                 count = answer.get("submissions_remaining")
                 if remaining is not None and isinstance(count, int) and not isinstance(count, bool):
                     remaining.append(count)
                 return answer
-            message = answer.get("message", "the answer has no sentence")
+            message = answer.get("message", "no message from the service")
             if error == "owner_busy":
                 if monotonic() + SUBMIT_AGAIN_WAIT_SECONDS >= deadline:
                     raise Ended(
                         WAIT_LIMIT,
-                        f"another job of this account held {board} for {WAIT_LIMIT_SECONDS // 60} "
+                        f"another job of your account held {board} for {WAIT_LIMIT_SECONDS // 60} "
                         "minutes, so this step stopped waiting",
                     )
                 waiting = True
@@ -355,10 +354,10 @@ def submit(tab, board, deadline, prefix="", warn=False, remaining=None):
             if attempts >= SUBMIT_ATTEMPTS:
                 raise Ended(
                     SERVICE_NOT_AVAILABLE,
-                    f"the service did not answer after {attempts} tries ({failure}). Run the job again later",
+                    f"couldn't reach the service after {attempts} tries ({failure}). Try again later",
                 ) from failure
             say(
-                f"{prefix}try {attempts} did not reach the service ({failure}); this step tries again "
+                f"{prefix}try {attempts} couldn't reach the service ({failure}). Trying again "
                 f"in {SUBMIT_RETRY_WAIT_SECONDS} s"
             )
             sleep(SUBMIT_RETRY_WAIT_SECONDS)
@@ -376,7 +375,7 @@ def cancel(job):
             "DELETE", job_url(job), job["job_token"], timeout_seconds=CANCEL_TIMEOUT_SECONDS
         )
     except Unavailable as failure:
-        say(f"the service did not answer the cancel ({failure}); it removes the job in 3 minutes")
+        say(f"the service didn't answer the cancel ({failure}). It drops the job by itself in 3 minutes")
         return True
     return not (status == 409 and answer.get("error") == "job_running")
 
@@ -400,9 +399,9 @@ def follow(job, deadline, prefix=""):
             if failures >= POLL_ATTEMPTS:
                 raise Ended(
                     SERVICE_NOT_AVAILABLE,
-                    f"the service did not answer for job {short_id} after {failures} tries ({failure})",
+                    f"the service didn't answer for job {short_id} after {failures} tries ({failure})",
                 ) from failure
-            say(f"{prefix}try {failures} to read job {short_id} did not reach the service ({failure})")
+            say(f"{prefix}try {failures} to read job {short_id} couldn't reach the service ({failure})")
             wait_seconds = POLL_RETRY_WAIT_SECONDS
             continue
         failures = 0
@@ -411,16 +410,17 @@ def follow(job, deadline, prefix=""):
             current = f"in the queue, place {answer.get('position')}"
         else:
             current = {"running": "on the board", "finished": "done"}.get(state, state)
-        if current != progress:
+        # The end line of the board follows "done", so "done" is not said.
+        if current != progress and state != "finished":
             say(f"{prefix}job {short_id}: {current}")
-            progress = current
+        progress = current
         if monotonic() >= deadline + RUNNING_LIMIT_SECONDS:
-            raise Ended(HOST_LOST, f"job {short_id} gave no result in time. Run the job again")
+            raise Ended(HOST_LOST, f"job {short_id} gave no result in time. Try again")
         if state == "queued" and monotonic() >= deadline and cancel(job):
             raise Ended(
                 WAIT_LIMIT,
-                f"job {short_id} did not reach the board in {WAIT_LIMIT_SECONDS // 60} minutes; "
-                "this step removed it from the queue",
+                f"job {short_id} didn't reach the board in {WAIT_LIMIT_SECONDS // 60} minutes, so "
+                "this step took it out of the queue",
             )
         if answer.get("poll_after_seconds") is None:
             return answer
@@ -447,7 +447,7 @@ def print_log(log, board, gave_expected, outcome):
     no boot line prints in full."""
     text = printable(log)
     if gave_expected:
-        print(f"::group::{escape_data(f'{board}: {outcome}: the board log')}")
+        print(f"::group::{escape_data(f'{board}: {outcome} (the board log)')}")
         print_guarded(text)
         print("::endgroup::")
         return
@@ -496,13 +496,15 @@ def table_text(text):
 
 
 def check_results(junit):
-    """Each check of a JUnit file in order: name -> (mark, us or None). The testcases of the
-    harness, named `hilshare-…`, are not checks."""
+    """Each check of a JUnit file in order: ((name, occurrence), (status, us, budget_us)). A
+    name on two lines gets occurrences 1 and 2. The testcases of the harness, named
+    `hilshare-…`, are not checks."""
     try:
         root = ElementTree.fromstring(junit)
     except ElementTree.ParseError:
-        return {}
-    results = {}
+        return []
+    results = []
+    seen = {}
     for testcase in root.iter("testcase"):
         name = testcase.get("name") or ""
         if name.startswith("hilshare-"):
@@ -513,57 +515,58 @@ def check_results(junit):
             status = "skip"
         else:
             status = "pass"
-        us = None
+        fields = {}
         for field in (testcase.findtext("system-out") or "").split():
-            if field.startswith("us=") and US_VALUE.fullmatch(field[3:]):
-                us = field[3:]
-        results[name] = (MARKS[status], us)
+            key, separator, value = field.partition("=")
+            if separator and key in ("us", "budget_us") and US_VALUE.fullmatch(value):
+                fields[key] = value
+        seen[name] = seen.get(name, 0) + 1
+        results.append(((name, seen[name]), (status, fields.get("us"), fields.get("budget_us"))))
     return results
 
 
 def table_cell(result):
-    """`12.95 µs ✅ (limit 15)`: the limit is ceil(1.1 × us), the budget rule of the templates."""
+    """`12.95 µs`, or `**FAIL** 23.64 µs (budget 10 µs)` for a failed check."""
     if result is None:
         return "-"
-    mark, us = result
-    if us is None:
-        return mark
-    try:
-        limit = math.ceil(Decimal(us) * LIMIT_FACTOR)
-    except InvalidOperation:
-        return mark
-    return f"{us} µs {mark} (limit {limit})"
+    status, us, budget = result
+    if status == "skip":
+        return "skip"
+    time = f"{us} µs" if us is not None else ""
+    if status == "pass":
+        return time or "pass"
+    words = ["**FAIL**"] + ([time] if time else []) + ([f"(budget {budget} µs)"] if budget else [])
+    return " ".join(words)
 
 
 def cross_board_table(boards, junits):
     """One row for each check and one column for each board, at most TABLE_LIMIT_BYTES."""
-    results = {board: check_results(junits[board]) if junits.get(board) else {} for board in boards}
-    names = []
+    results = {board: dict(check_results(junits[board])) if junits.get(board) else {} for board in boards}
+    # A dict keeps the first-seen order, with no scan of a list for each key.
+    keys = {}
     for board in boards:
-        for name in results[board]:
-            if name not in names:
-                names.append(name)
-    if not names:
+        for key in results[board]:
+            keys.setdefault(key)
+    if not keys:
         return ""
     lines = [
-        "The time of each check in microseconds. The limit in brackets is 1.1 × the time, rounded "
-        "up: a good start for a time budget.",
-        "",
         "| Check | " + " | ".join(table_text(board) for board in boards) + " |",
         "|---|" + "---|" * len(boards),
     ]
     size = sum(len(line.encode("utf-8")) + 1 for line in lines)
-    for name in names:
+    for key in keys:
+        name, occurrence = key
+        label = name if occurrence == 1 else f"{name} ({occurrence})"
         row = (
-            f"| {table_text(name)} | "
-            + " | ".join(table_cell(results[board].get(name)) for board in boards)
+            f"| {table_text(label)} | "
+            + " | ".join(table_cell(results[board].get(key)) for board in boards)
             + " |"
         )
         if size + len(row.encode("utf-8")) + 1 > TABLE_LIMIT_BYTES:
             lines.append("")
             lines.append(
                 f"The table stops here, at its limit of {TABLE_LIMIT_BYTES} bytes. "
-                "The block of each board below holds each check."
+                "The block of each board below has every check."
             )
             break
         lines.append(row)
@@ -605,54 +608,68 @@ def today():
 
 
 def kernel_change_line(codes):
-    """A line for a board at exit 1 within KERNEL_CHANGE_DAYS of the kernel change, or None."""
-    if 1 not in codes.values():
+    """A line for a board of the kernel change at exit 1 within KERNEL_CHANGE_DAYS of it, or
+    None."""
+    changed = [board for board in KERNEL_CHANGE_BOARDS if codes.get(board) == 1]
+    if not changed:
         return None
     if (today() - date.fromisoformat(KERNEL_CHANGE_DATE)).days > KERNEL_CHANGE_DAYS:
         return None
     return (
-        f"The kernel of the boards changed to {KERNEL_CHANGE_VERSION} on {KERNEL_CHANGE_DATE}. A "
-        "kernel change can move the time of a check, so a time budget can need a new figure. "
-        f"[The release note]({KERNEL_CHANGE_URL})."
+        f"Heads up: I updated the kernel of {' and '.join(changed)} to {KERNEL_CHANGE_VERSION} on "
+        f"{KERNEL_CHANGE_DATE}, and that can move the time of a check. If a time budget failed, it "
+        f"might just need a new figure. [What changed]({KERNEL_CHANGE_URL})."
     )
 
 
 def share_lines(board_count):
-    """The share line and the badge snippet, for a step in which each board passed."""
-    passed = "The board passed! 🎉" if board_count == 1 else f"All {board_count} boards passed! 🎉"
+    """The share line and the badge snippet, for the first step of a job in which each board
+    passed."""
+    marker = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / "shared"
+    if marker.exists():
+        return ""
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    passed = "It passed." if board_count == 1 else f"All {board_count} boards passed."
     return (
-        f"{passed} Did HILShare help you? Show your results in [Show and tell]({SHOW_AND_TELL_URL}), "
-        "or add the badge to your README.\n\n"
+        f"{passed} If HILShare helped you, I'd love to see it in [Show and tell]({SHOW_AND_TELL_URL}), "
+        "or you can add the badge to your README.\n\n"
         f"<details><summary>The badge</summary>\n\n```markdown\n{BADGE_MARKDOWN}\n```\n\n</details>\n"
     )
 
 
-def write_step_lines(codes, expected_exit, remaining):
-    """The remaining runs, the kernel-change line and the share line of the step."""
+def write_footer(codes, expected_exit, remaining):
+    """The share line, the remaining runs and the status link, at the end of the step summary.
+    The artifact link of action.yml continues the last line."""
+    if codes and expected_exit == 0 and all(code == 0 for code in codes.values()):
+        shared = share_lines(len(codes))
+        if shared:
+            write_summary(shared)
     if remaining:
         low = min(remaining)
-        line = f"{low} of {DAILY_LIMIT_RUNS} runs left today. The count starts again at 00:00 UTC."
+        line = f"{low} of {DAILY_LIMIT_RUNS} runs left today. The count resets at 00:00 UTC."
         if low <= LOW_RUNS_COUNT:
             print(f"::notice::{escape_data(line)}")
         else:
             say(line)
         write_summary(f"{line}\n")
-    kernel_line = kernel_change_line(codes)
-    if kernel_line is not None:
-        write_summary(f"{kernel_line}\n")
-    if codes and expected_exit == 0 and all(code == 0 for code in codes.values()):
-        write_summary(share_lines(len(codes)))
-
-
-def write_status_link():
-    write_summary(f"[The live status of the boards]({SERVICE_URL})")
+    write_summary(f"[Board status]({SERVICE_URL})")
 
 
 def expected_note(expected_exit):
     return (
         f"This step expected exit {expected_exit} and got it, so the step is green. "
-        "The red mark above is the expected result."
+        "The red result above is the one you asked for."
     )
+
+
+def without_heading(summary):
+    """The summary of the harness without its `### HILShare` heading, which the action
+    replaces."""
+    first, separator, rest = summary.partition("\n")
+    if first.startswith("### HILShare"):
+        return rest.lstrip("\n")
+    return summary
 
 
 def tbf_names_in(tab):
@@ -666,7 +683,7 @@ def tbf_names_in(tab):
             }
     except tarfile.TarError as error:
         raise Ended(
-            WORKFLOW_INCORRECT, f"your app file is not a TAB, the tar archive that elf2tab writes: {error}"
+            WORKFLOW_INCORRECT, f"your app file isn't a TAB, the tar archive that elf2tab writes: {error}"
         ) from error
 
 
@@ -684,9 +701,9 @@ def service_boards():
             if failures >= SUBMIT_ATTEMPTS:
                 raise Ended(
                     SERVICE_NOT_AVAILABLE,
-                    f"the service did not give its board list after {failures} tries ({failure})",
+                    f"couldn't get the board list from the service after {failures} tries ({failure})",
                 ) from failure
-            say(f"try {failures} to read the board list did not reach the service ({failure})")
+            say(f"try {failures} to get the board list couldn't reach the service ({failure})")
             sleep(SUBMIT_RETRY_WAIT_SECONDS)
     return [
         entry
@@ -701,7 +718,7 @@ def board_list(text, tab):
     boards = [] if text.strip() == ALL_BOARDS else [name for name in BOARD_SEPARATOR.split(text) if name]
     for board in boards:
         if boards.count(board) > 1:
-            raise Ended(WORKFLOW_INCORRECT, f"the input `board` names {board} more than one time")
+            raise Ended(WORKFLOW_INCORRECT, f"the input board names {board} more than once")
     names = tbf_names_in(tab)
     entries = {entry["board"]: entry.get("tbf_names") or [] for entry in service_boards()}
     held = ", ".join(sorted(names)) or "no build"
@@ -710,7 +727,7 @@ def board_list(text, tab):
         if not boards:
             raise Ended(
                 WORKFLOW_INCORRECT,
-                f"no board can run your app file. It holds {held}; the README of "
+                f"none of the boards can run your app file. It has {held}, and the README of "
                 "hilshare/action lists the builds that each board takes",
             )
         return boards
@@ -719,10 +736,15 @@ def board_list(text, tab):
         if taken is not None and not any(name in names for name in taken):
             raise Ended(
                 WORKFLOW_INCORRECT,
-                f"your app file has no build for {board}: it holds {held}, and {board} takes "
-                f"{' or '.join(taken)}. Add a build for {board}, or remove it from `board`",
+                f"your app file has no build for {board}. It has {held}, and {board} takes "
+                f"{' or '.join(taken)}. Add a build for {board}, or take it out of the input board",
             )
     return boards
+
+
+def sentence_case(text):
+    """`text` with a capital first letter, for a sentence that starts a summary paragraph."""
+    return text[:1].upper() + text[1:]
 
 
 def safe_name(text):
@@ -737,17 +759,16 @@ def within_share(summary, share_bytes):
         return summary
     note = (
         f"\n\nThe summary stops here, at its limit of {share_bytes} bytes. "
-        "The artifact holds the log and the JUnit file."
+        "The artifact has the full log and the JUnit file."
     )
     end = data.rfind(b"\n", 0, share_bytes - len(note.encode("utf-8")) + 1)
     # A cut before a newline byte is a cut between two UTF-8 characters.
     return data[: max(end, 0)].decode("utf-8") + note
 
 
-def report(job, answer, board, expected_exit, directory, prefix, summary_share_bytes, summary_lines=None):
-    """Prints and stores the result of a finished job. The exit code of the run, and the exit
-    code of the step for this board. With `summary_lines`, the summary of the board goes into
-    that list; else into the step summary, with the job link."""
+def report(answer, board, expected_exit, directory, prefix, summary_share_bytes, warn):
+    """Prints and stores the result of a finished job. The exit code of the run, the exit code
+    of the step for this board, and the summary of the board without its heading."""
     result = answer["result"]
     exit_code = result["exit_code"]
     directory.mkdir(parents=True, exist_ok=True)
@@ -757,24 +778,20 @@ def report(job, answer, board, expected_exit, directory, prefix, summary_share_b
 
     outcome = outcome_text(exit_code, expected_exit, run_seconds(answer))
     print_log(log, board, exit_code == expected_exit, outcome)
-    board_summary = within_share(result["summary"], summary_share_bytes)
-    if summary_lines is None:
-        short_id = job["job_id"][:8]
-        write_summary(board_summary)
-        write_summary(f"\nJob [`{short_id}`]({SERVICE_URL}/#job-{short_id}).\n")
-        if exit_code == expected_exit and expected_exit != 0:
-            write_summary(f"{expected_note(expected_exit)}\n")
-    else:
-        summary_lines.append(board_summary)
+    board_summary = without_heading(within_share(result["summary"], summary_share_bytes))
     if exit_code == expected_exit:
-        return exit_code, 0
+        return exit_code, 0, board_summary
+    meaning = EXIT_MEANINGS.get(exit_code, "unknown")
+    if warn and exit_code in SERVICE_FAILURE_CODES:
+        warn_service_failure(board, exit_code, meaning)
+        return exit_code, 0, board_summary
     for sentence in junit_errors(result["junit"]):
         annotate(f"{prefix}{sentence}")
     annotate(
-        f"{prefix}the run ended at exit {exit_code} ({EXIT_MEANINGS.get(exit_code, 'unknown')}), "
-        f"and this step expected exit {expected_exit}. What to do: {README_URL}"
+        f"{prefix}the run ended with exit {exit_code} ({meaning}), and this step expected exit "
+        f"{expected_exit}. What to do: {README_URL}"
     )
-    return exit_code, UNEXPECTED_PASS if exit_code == 0 else exit_code
+    return exit_code, UNEXPECTED_PASS if exit_code == 0 else exit_code, board_summary
 
 
 def obtain(tab, board, prefix, jobs, warn=False, remaining=None):
@@ -784,29 +801,30 @@ def obtain(tab, board, prefix, jobs, warn=False, remaining=None):
     job = submit(tab, board, deadline, prefix, warn, remaining)
     jobs[board] = job
     short_id = job["job_id"][:8]
-    say(f"{prefix}job {short_id}: submitted to {board}")
+    say(f"{prefix}job {short_id} submitted" + ("" if prefix else f" to {board}"))
     answer = follow(job, deadline, prefix)
     state = answer.get("state")
     if state == "host_lost":
-        raise Ended(HOST_LOST, f"the Pi lost job {short_id} on {board}. Run the job again")
+        raise Ended(HOST_LOST, f"the Pi lost job {short_id} on {board}. Try again")
     if state != "finished":
         raise Ended(JOB_ENDED_WITH_NO_RESULT, f"job {short_id} ended as {state}, with no result")
     return job, answer
 
 
-def stored(job, answer, board, expected_exit, directory, prefix, summary_share_bytes, summary_lines=None):
-    """`report`, with a result that is not valid as exit 26."""
+def stored(answer, board, expected_exit, directory, prefix, summary_share_bytes, warn):
+    """`report` under the print lock, with a result that is not valid as exit 26."""
     try:
-        return report(job, answer, board, expected_exit, directory, prefix, summary_share_bytes, summary_lines)
+        with PRINT_LOCK:
+            return report(answer, board, expected_exit, directory, prefix, summary_share_bytes, warn)
     except (KeyError, TypeError, ValueError) as error:
-        raise Ended(SERVICE_NOT_AVAILABLE, f"the service gave a result that is not valid ({error!r})") from error
+        raise Ended(SERVICE_NOT_AVAILABLE, f"the service sent a result that isn't valid ({error!r})") from error
 
 
 def run_board(tab, board, expected_exit, directory, warn, remaining):
     """One job on one board. The exit code of the run, and the exit code of the step."""
     jobs = {}
     try:
-        job, answer = obtain(tab, board, "", jobs, warn, remaining)
+        _job, answer = obtain(tab, board, "", jobs, warn, remaining)
     except Cancelled:
         if board in jobs:
             cancel(jobs[board])
@@ -815,7 +833,18 @@ def run_board(tab, board, expected_exit, directory, warn, remaining):
         if board in jobs:
             write_output("job-id", jobs[board]["job_id"])
     say_end(board, answer, expected_exit)
-    return stored(job, answer, board, expected_exit, directory, "", SUMMARY_LIMIT_BYTES)
+    exit_code, step_code, board_summary = stored(
+        answer, board, expected_exit, directory, "", SUMMARY_LIMIT_BYTES, warn
+    )
+    outcome = outcome_text(exit_code, expected_exit, run_seconds(answer))
+    write_summary(f"### HILShare: {html.escape(board)} {outcome}\n")
+    write_summary(board_summary)
+    if exit_code == expected_exit != 0:
+        write_summary(f"\n{expected_note(expected_exit)}\n")
+    kernel_line = kernel_change_line({board: exit_code})
+    if kernel_line is not None:
+        write_summary(f"\n{kernel_line}\n")
+    return exit_code, step_code
 
 
 def cancel_all(jobs):
@@ -828,21 +857,44 @@ def cancel_all(jobs):
 
 
 def warn_service_failure(board, code, sentence):
-    print(f"::warning::{escape_data(f'{board}: no board result (exit {code}): {sentence}')}")
+    print(
+        f"::warning::{escape_data(f'{board}: no result because of a problem on my side (exit {code}): {sentence}')}"
+    )
 
 
-def run_boards(tab, app, boards, expected_exit, codes, warn, remaining):
-    """Each board at one time, in a thread of its own. The output and the summary follow list
-    order after the last board ends. The exit code of the step: that of the first board, in
-    list order, that did not give `expected-exit`."""
+def headline(boards, codes, expected_exit):
+    """`### HILShare: all 5 boards passed`, or the count that gave `expected_exit` and the count
+    that could not run because of a problem on the side of the host or the service."""
+    total = len(boards)
+    gave_expected = sum(1 for board in boards if codes[board] == expected_exit)
+    not_run = sum(
+        1 for board in boards if codes[board] != expected_exit and codes[board] in SERVICE_FAILURE_CODES
+    )
+    if expected_exit == 0:
+        text = f"all {total} boards passed" if gave_expected == total else f"{gave_expected} of {total} boards passed"
+    else:
+        text = f"{gave_expected} of {total} boards gave the expected exit {expected_exit}"
+    if not_run:
+        text += f", {not_run} couldn't run"
+    return f"### HILShare: {text}\n"
+
+
+def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=False):
+    """Each board at one time, in a thread of its own. Each board prints its log when it ends;
+    the summary follows list order after the last board ends. `listed`: the input board is a
+    list, not all. The exit code of the step: that of the first board, in list order, that did
+    not give `expected-exit`."""
     parent = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-boards")
+    share_bytes = max(0, SUMMARY_LIMIT_BYTES - TABLE_LIMIT_BYTES) // len(boards)
     jobs = {}
     answers = {}
 
     def obtain_into(board):
         try:
-            answers[board] = obtain(tab, board, f"{board}: ", jobs, warn, remaining)
-            say_end(board, answers[board][1], expected_exit)
+            _job, answer = obtain(tab, board, f"{board}: ", jobs, warn, remaining)
+            say_end(board, answer, expected_exit)
+            directory = parent / safe_name(f"{Path(app).stem}-{board}")
+            answers[board] = (answer, stored(answer, board, expected_exit, directory, f"{board}: ", share_bytes, warn))
         except Exception as error:  # The main thread raises it again.
             answers[board] = error
             if isinstance(error, Ended):
@@ -867,29 +919,18 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining):
     finally:
         write_output("job-id", ",".join(jobs[board]["job_id"] for board in boards if board in jobs))
 
-    share_bytes = max(0, SUMMARY_LIMIT_BYTES - TABLE_LIMIT_BYTES) // len(boards)
     step_codes = {}
     blocks = {}
     junits = {}
     for board in boards:
-        directory = parent / safe_name(f"{Path(app).stem}-{board}")
         try:
             answer = answers[board]
             if isinstance(answer, Exception):
                 raise answer
-            job, result = answer
-            summary_lines = []
-            codes[board], step_codes[board] = stored(
-                job, result, board, expected_exit, directory, f"{board}: ", share_bytes, summary_lines
-            )
+            result, (codes[board], step_codes[board], board_summary) = answer
             junits[board] = result["result"]["junit"]
-            short_id = job["job_id"][:8]
             outcome = outcome_text(codes[board], expected_exit, run_seconds(result))
-            blocks[board] = (
-                step_codes[board] == 0,
-                outcome,
-                f"{summary_lines[0]}\n\nJob [`{short_id}`]({SERVICE_URL}/#job-{short_id}).",
-            )
+            blocks[board] = (codes[board] == expected_exit, outcome, board_summary)
         except Ended as ended:
             codes[board] = step_codes[board] = ended.code
             if warn and ended.code in SERVICE_FAILURE_CODES:
@@ -900,35 +941,39 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining):
             blocks[board] = (
                 False,
                 f"NOT RUN (exit {ended.code})",
-                f"{ended.sentence}\n\nExit code {ended.code}. [What the exit codes mean]({README_URL}).",
+                f"{sentence_case(ended.sentence)}.\n\nExit code {ended.code}. [What the exit codes mean]({README_URL}).",
             )
 
-    gave_expected = sum(1 for board in boards if codes[board] == expected_exit)
-    if expected_exit == 0:
-        write_summary(f"### HILShare: {gave_expected} of {len(boards)} boards passed\n")
-    else:
-        write_summary(
-            f"### HILShare: {gave_expected} of {len(boards)} boards gave the expected exit {expected_exit}\n"
-        )
-        if gave_expected > 0:
-            write_summary(expected_note(expected_exit) + "\n")
+    write_summary(headline(boards, codes, expected_exit))
+    if expected_exit != 0 and any(codes[board] == expected_exit for board in boards):
+        write_summary(f"{expected_note(expected_exit)}\n")
     table = cross_board_table(boards, junits)
     if table:
         write_summary(table)
-    write_step_lines({board: codes[board] for board in boards}, expected_exit, remaining)
+    kernel_line = kernel_change_line({board: codes[board] for board in boards})
+    if kernel_line is not None:
+        write_summary(f"{kernel_line}\n")
     for board in boards:
         closed, outcome, text = blocks[board]
         write_summary(
             f"<details{'' if closed else ' open'}><summary><strong>{html.escape(board)}</strong>: "
             f"{outcome}</summary>\n\n{text}\n\n</details>\n"
         )
-    write_status_link()
+    write_footer({board: codes[board] for board in boards}, expected_exit, remaining)
     if parent.exists():
         write_output("directory", parent)
-        write_output("artifact-name", f"hilshare-{parent.name}")
+        write_output("artifact-name", artifact_name(app, parent.name, boards, listed))
     first = next((board for board in boards if step_codes[board] != 0), None)
     write_output("exit-code", codes[boards[0] if first is None else first])
     return 0 if first is None else step_codes[first]
+
+
+def artifact_name(app, directory_name, boards, listed):
+    """`hilshare-<directory>`. A step with a list of boards adds the boards, so two steps of a
+    job with one TAB and other boards keep two artifacts."""
+    if not listed or len(boards) == 1:
+        return f"hilshare-{directory_name}"
+    return f"hilshare-{safe_name(Path(app).stem + '-' + '-'.join(boards))}"
 
 
 def read_tab(app):
@@ -938,12 +983,12 @@ def read_tab(app):
             tab = file.read(TAB_LIMIT_BYTES + 1)
     except OSError as error:
         raise Ended(
-            WORKFLOW_INCORRECT, f"this step cannot read your app file: {error}. Check the path in the input app"
+            WORKFLOW_INCORRECT, f"this step can't read your app file: {error}. Check the path in the input app"
         ) from error
     if len(tab) > TAB_LIMIT_BYTES:
         raise Ended(
             REFUSED,
-            f"your app file is above {TAB_LIMIT_BYTES} bytes (1 MiB), the limit of the service. "
+            f"your app file is over {TAB_LIMIT_BYTES} bytes (1 MiB), the limit of the service. "
             "Build one app file for each board",
         )
     return tab
@@ -954,30 +999,32 @@ def run(app, board_text, expected_exit_text, codes, service_failure="fail", rema
     that the step tried, and `remaining` the submissions that remain today."""
     remaining = [] if remaining is None else remaining
     if not board_text.strip():
-        raise Ended(WORKFLOW_INCORRECT, "the input board is empty. Name a board, a list of boards, or all")
+        raise Ended(WORKFLOW_INCORRECT, "the input board is empty. Give a board, a list of boards, or all")
     if not re.fullmatch("[0-9]+", expected_exit_text) or (
         int(expected_exit_text) > HIGHEST_HARNESS_CODE
     ):
         raise Ended(
             WORKFLOW_INCORRECT,
-            f"the input expected-exit is {expected_exit_text!r}; use a number from 0 to {HIGHEST_HARNESS_CODE}",
+            f"the input expected-exit is {expected_exit_text!r}. Use a number from 0 to {HIGHEST_HARNESS_CODE}",
         )
     expected_exit = int(expected_exit_text)
     if service_failure not in ("fail", "warn"):
-        raise Ended(WORKFLOW_INCORRECT, f"the input `service-failure` is {service_failure!r}; use fail or warn")
+        raise Ended(WORKFLOW_INCORRECT, f"the input service-failure is {service_failure!r}. Use fail or warn")
     warn = service_failure == "warn"
     if not has_token_request():
         if is_fork_or_dependabot():
             print(f"::notice::{escape_data(FORK_NOTICE)}")
-            write_summary(f"### HILShare — no board run\n\n{FORK_NOTICE}\n")
-            write_status_link()
+            write_summary(f"### HILShare: skipped for this pull request\n\n{FORK_NOTICE}\n")
+            write_summary(f"[Board status]({SERVICE_URL})")
             write_output("exit-code", "")
             return 0
         raise Ended(WORKFLOW_INCORRECT, NO_TOKEN_SENTENCE)
     tab = read_tab(app)
     boards = board_list(board_text, tab)
     if len(boards) > 1:
-        return run_boards(tab, app, boards, expected_exit, codes, warn, remaining)
+        return run_boards(
+            tab, app, boards, expected_exit, codes, warn, remaining, board_text.strip() != ALL_BOARDS
+        )
 
     board = boards[0]
     directory = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-{board}")
@@ -991,8 +1038,7 @@ def run(app, board_text, expected_exit_text, codes, service_failure="fail", rema
         say(f"{board}: NOT RUN (exit {ended.code})")
         raise
     codes[board] = exit_code
-    write_step_lines({board: exit_code}, expected_exit, remaining)
-    write_status_link()
+    write_footer({board: exit_code}, expected_exit, remaining)
     write_output("directory", directory)
     write_output("artifact-name", f"hilshare-{directory.name}")
     write_output("exit-code", exit_code)
@@ -1020,11 +1066,11 @@ def act():
         annotate(ended.sentence)
     write_output("exit-code", ended.code)
     write_summary(
-        f"### HILShare — {board_text} — NOT RUN\n\n{ended.sentence}\n\n"
+        f"### HILShare: couldn't run{'' if board_text.strip() == ALL_BOARDS else f' on {html.escape(board_text)}'}\n\n"
+        f"{sentence_case(ended.sentence)}.\n\n"
         f"Exit code {ended.code}. [What the exit codes mean]({README_URL}).\n"
     )
-    write_step_lines({}, 0, remaining)
-    write_status_link()
+    write_footer({}, 0, remaining)
     return 0 if warned else ended.code
 
 
