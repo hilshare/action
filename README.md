@@ -2,19 +2,22 @@
 
 [![Tested on HILShare](https://img.shields.io/badge/tested_on-HILShare-2457c5)](https://hilshare.dev)
 
-Run your embedded Rust or C++ code on five real dev boards from GitHub Actions, for free. The
-result is a check on your commit.
+Run your embedded Rust, C or C++ code on five real dev boards on my desk, straight from GitHub
+Actions. It is free, and the result shows up as a check on your commit.
 
 ## Quick start
 
-The fastest start is a template. Select **Use this template**, push, and your checks run on each
-board:
+The fastest start is a template. Each link opens the GitHub form for a new repository from the
+template. Your first push then runs on all five boards, and with an empty queue the results come
+back in about 2 to 3 minutes:
 
-- [Rust template](https://github.com/hilshare/template-rust)
-- [C++ template](https://github.com/hilshare/template-cpp)
+- [A new repository from the Rust template](https://github.com/new?template_name=template-rust&template_owner=hilshare)
+  ([read the template first](https://github.com/hilshare/template-rust))
+- [A new repository from the C and C++ template](https://github.com/new?template_name=template-cpp&template_owner=hilshare)
+  ([read the template first](https://github.com/hilshare/template-cpp))
 
-To add HILShare to a workflow that you already have, build your app file (a TAB) and add this
-step:
+To add HILShare to a workflow that you already have, build your app file and add this step. The app
+file is a TAB. It holds one TBF for each board, and a TBF is your app, built for one board.
 
 ```yaml
 permissions:
@@ -39,17 +42,22 @@ Your app prints its checks, then pass or fail. [SPECS.md](SPECS.md) gives the li
 ## How it works
 
 Your code runs as an app on [Tock](https://github.com/tock/tock), an embedded operating system
-written in Rust. Tock isolates each app with hardware memory protection. Thus a bug in your app
-stops only your app, and the board stays up.
+written in Rust. Tock keeps each app in its own memory with the memory protection hardware of the
+chip. If your app crashes, only your app stops, and the board stays up for the next person.
 
-A run tests code that computes. Your app gets a console, a cycle counter, the clock rate and an
-alarm. It cannot use a peripheral or an interrupt, so a driver, an RTOS or a HAL does not run here.
+HILShare is for code that computes: algorithms, parsers, crypto, math. Your app gets a console, a
+cycle counter, the clock rate and an alarm. It cannot touch a peripheral or an interrupt, so
+drivers, an RTOS or a HAL do not run here.
 
 ## Why I built this
 
 ![The Raspberry Pi 500, the USB hub and the five dev boards on my desk](https://raw.githubusercontent.com/hilshare/.github/main/profile/boards.jpg)
 
-If you are a hobbyist/student writing embedded code, a common cheap test is running it on emulation. What you _really_ want is to run on real hardware. But access to hardware takes money, time and other setup costs upfront. For people who'd rather not deal with that, I figured heck, why don't I put five different boards on a Pi and open it to the world? Did I mention it's FREE? I connected it to github actions so you can natively add it as a simple CI step in your pipelines. To the end user, the experience is the same as any other pipeline step - you define your tests and HILShare takes care of the rest. It queues your stuff on your desired list of boards, runs it, and gives you the pass/fail results directly on your pipeline. You can monitor the queue here: https://hilshare.dev/
+If you are a hobbyist/student writing embedded code, a common cheap test is running it on emulation. What you _really_ want is to run on real hardware. But access to hardware takes money, time and other setup costs upfront.
+
+For people who'd rather not deal with that, I figured heck, why don't I put five different boards on a Pi and open it to the world? Did I mention it's FREE?
+
+I connected it to github actions so you can natively add it as a simple CI step in your pipelines. To the end user, the experience is the same as any other pipeline step - you define your tests and HILShare takes care of the rest. It queues your stuff on your desired list of boards, runs it, and gives you the pass/fail results directly on your pipeline. You can monitor the queue here: https://hilshare.dev/
 
 ## The boards
 
@@ -75,7 +83,7 @@ If you are a hobbyist/student writing embedded code, a common cheap test is runn
 The timeslice is the time that the app runs before the kernel takes the CPU for a short time.
 "Most RAM for an app" is the largest `minimum_ram_size` that the board takes.
 
-Each board has one build name, or a list in order:
+Each board takes one TBF name, or a list in order:
 
 | Board | Core | TBF names (the builds that the board takes), in order |
 |---|---|---|

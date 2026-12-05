@@ -1,5 +1,5 @@
 name: HILShare
-description: Run your embedded Rust or C++ code on five real dev boards, for free.
+description: Run your embedded Rust, C or C++ code on five real dev boards, for free.
 branding:
   icon: cpu
   color: blue
