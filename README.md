@@ -42,8 +42,9 @@ example `board: nucleo-f411re, xiao-esp32c3`. The job needs `id-token: write`, b
 knows your account from the sign-in token that GitHub gives the job.
 
 Your app prints its checks, then pass or fail. [SPECS.md](SPECS.md) has the exact lines.
-[hilshare/examples](https://github.com/hilshare/examples) has six apps with real libraries, and the
-[status page](https://hilshare.dev) shows the boards and the queue.
+[hilshare/examples](https://github.com/hilshare/examples) has six apps (sensor fusion, a Kalman
+filter and plain algorithms), and the [status page](https://hilshare.dev) shows the boards and the
+queue.
 
 ## How it works
 
@@ -137,9 +138,9 @@ on each board. These figures are from [hilshare/examples](https://github.com/hil
 
 | Check | nucleo-f411re | raspberry-pi-pico-2 | xiao-esp32c3 | nrf52840-dk | nucleo-h753zi |
 |---|---|---|---|---|---|
-| sha256_4096_bytes | 1925.57 µs | 1526.64 µs | 2472.58 µs | 5709.85 µs | 330.77 µs |
-| aes128_4096_bytes | 11872.06 µs | 6586.00 µs | 6768.57 µs | 30003.45 µs | 1420.67 µs |
-| real_transform_256 | 5189.76 µs | 4134.02 µs | 3132.27 µs | 16563.68 µs | 945.36 µs |
+| turn_120_degrees | 1965.82 µs | 1152.50 µs | 33463.36 µs | 3234.90 µs | 380.09 µs |
+| track_200_steps | 5530.04 µs | 3626.56 µs | 59489.39 µs | 9981.00 µs | 997.28 µs |
+| a_star_path_64x64 | 11608.94 µs | 6603.84 µs | 6142.18 µs | 19654.85 µs | 1767.58 µs |
 
 Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
 and system calls. The full board logs are in the step log.
