@@ -7,6 +7,7 @@ import io
 import json
 import os
 import signal
+import struct
 import sys
 import tarfile
 import tempfile
@@ -97,6 +98,78 @@ def tab_with(*names):
             information = tarfile.TarInfo(name)
             information.size = 3
             archive.addfile(information, io.BytesIO(b"tbf"))
+    return buffer.getvalue()
+
+
+F411_PREFLIGHT = {
+    "app_flash_start": 134479872,
+    "app_flash_size": 262144,
+    "app_ram_start": 536887296,
+    "app_ram_size": 114688,
+    "ram_block": "cortex-m-mpu",
+    "kernel_ram_bytes": 1128,
+    "tock_kernel_major": 2,
+    "tock_kernel_minor": 3,
+}
+XIAO_PREFLIGHT = {
+    "app_flash_start": 1108344832,
+    "app_flash_size": 524288,
+    "app_ram_start": 1070202880,
+    "app_ram_size": 257536,
+    "ram_block": "riscv-pmp-tor",
+    "kernel_ram_bytes": 1088,
+    "tock_kernel_major": 2,
+    "tock_kernel_minor": 3,
+}
+PICO_PREFLIGHT = {
+    "app_flash_start": 268697600,
+    "app_flash_size": 524288,
+    "app_ram_start": 536903680,
+    "app_ram_size": 499712,
+    "ram_block": "cortex-m-mpu-v8m",
+    "kernel_ram_bytes": 1160,
+    "tock_kernel_major": 2,
+    "tock_kernel_minor": 3,
+}
+
+
+def status_with_preflight():
+    """STATUS with the preflight limits of the Nucleo-F411RE and the XIAO."""
+    status, answer = STATUS
+    boards = [dict(entry) for entry in answer["boards"]]
+    boards[0]["preflight"] = F411_PREFLIGHT
+    boards[2]["preflight"] = XIAO_PREFLIGHT
+    return (status, {**answer, "boards": boards})
+
+
+def tbf(minimum_ram=4096, fixed_ram=None, kernel=(2, 3), code_bytes=64, sealed=True):
+    """A TBF: a Program entry, a Fixed Addresses entry when `fixed_ram` is given, a Kernel
+    Version entry when `kernel` is given, and `code_bytes` of code. `sealed=False` breaks the
+    checksum."""
+    entries = struct.pack("<HHIIIII", 9, 20, 0x41, 0, minimum_ram, 0, 0)
+    if fixed_ram is not None:
+        entries += struct.pack("<HHII", 5, 8, fixed_ram, 0xFFFFFFFF)
+    if kernel is not None:
+        entries += struct.pack("<HHHH", 8, 4, *kernel)
+    header_size = 16 + len(entries)
+    header = struct.pack("<HHIII", 2, header_size, header_size + code_bytes, 1, 0) + entries
+    checksum = 0
+    for word in range(len(header) // 4):
+        if word != 3:
+            checksum ^= struct.unpack_from("<I", header, word * 4)[0]
+    if not sealed:
+        checksum ^= 1
+    return header[:12] + struct.pack("<I", checksum) + header[16:] + bytes(code_bytes)
+
+
+def tab_of(files):
+    """A TAB with one member for each name and bytes of `files`."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in files.items():
+            information = tarfile.TarInfo(name)
+            information.size = len(data)
+            archive.addfile(information, io.BytesIO(data))
     return buffer.getvalue()
 
 
@@ -690,6 +763,88 @@ class SubmitTests(unittest.TestCase):
         os.environ["BOARD"] = "other-board"
         self.assertEqual(self.run_main(), 0)
 
+    # The checks on the runner.
+
+    def test_a_tbf_above_its_ram_block_is_exit_2_with_no_submission(self):
+        self.start([])
+        self.service.status_answers = [status_with_preflight()]
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(minimum_ram=31_641, fixed_ram=0x2000_4000)}))
+        self.assertEqual(self.run_main(), submit.DOES_NOT_FIT)
+        self.assertIn(
+            "nucleo-f411re: cortex-m4.tbf needs 31641 bytes of RAM, and an app linked at "
+            "0x20004000 has 31640 bytes: link the app RAM at 0x20008000",
+            self.stdout,
+        )
+        self.assertEqual(self.outputs()["exit-code"], "2")
+        self.assertEqual(self.service.requests, [("GET", "/v1/status", None)])
+
+    def test_a_tbf_above_the_app_flash_is_exit_2(self):
+        self.start([])
+        self.service.status_answers = [status_with_preflight()]
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(code_bytes=262_144)}))
+        self.assertEqual(self.run_main(), submit.DOES_NOT_FIT)
+        self.assertIn(
+            "cortex-m4.tbf is 262192 bytes, and the app flash of the board is 262144 bytes", self.stdout
+        )
+
+    def test_a_later_kernel_minor_is_exit_2(self):
+        self.start([])
+        self.service.status_answers = [status_with_preflight()]
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(kernel=(2, 4))}))
+        self.assertEqual(self.run_main(), submit.DOES_NOT_FIT)
+        self.assertIn(
+            "cortex-m4.tbf needs Tock kernel 2.4, and the kernel of the board is Tock 2.3: build "
+            "the TAB with elf2tab --kernel-major 2 --kernel-minor 3",
+            self.stdout,
+        )
+
+    def test_a_tbf_that_fits_is_submitted(self):
+        self.start([], routes=board_routes("nucleo-f411re", finished(0)))
+        self.service.status_answers = [status_with_preflight()]
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(minimum_ram=64_408, fixed_ram=0x2000_8000)}))
+        self.assertEqual(self.run_main(), 0)
+
+    def test_a_header_that_the_action_cannot_read_goes_to_the_pi(self):
+        self.start([], routes=board_routes("nucleo-f411re", finished(2, PREFLIGHT_JUNIT)))
+        self.service.status_answers = [status_with_preflight()]
+        broken = tbf(minimum_ram=200_000, fixed_ram=0x2000_4000, sealed=False)
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": broken}))
+        self.assertEqual(self.run_main(), 2)
+        self.assertIn("POST", [method for method, _path, _credential in self.service.requests])
+
+    def test_expected_exit_2_leaves_the_check_to_the_pi(self):
+        self.start([], routes=board_routes("nucleo-f411re", finished(2, PREFLIGHT_JUNIT)))
+        self.service.status_answers = [status_with_preflight()]
+        os.environ["EXPECTED_EXIT"] = "2"
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(minimum_ram=200_000, fixed_ram=0x2000_4000)}))
+        self.assertEqual(self.run_main(), 0)
+
+    def test_a_board_with_no_preflight_object_is_submitted(self):
+        self.start([], routes=board_routes("nucleo-f411re", finished(0)))
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(minimum_ram=200_000, fixed_ram=0x2000_4000)}))
+        self.assertEqual(self.run_main(), 0)
+
+    def test_a_list_names_each_board_that_does_not_fit(self):
+        self.start([])
+        self.service.status_answers = [status_with_preflight()]
+        os.environ["BOARD"] = "nucleo-f411re, xiao-esp32c3"
+        self.app.write_bytes(
+            tab_of(
+                {
+                    "cortex-m4.tbf": tbf(minimum_ram=40_000, fixed_ram=0x2000_4000),
+                    "rv32imc.0x42100080.0x3FCA0000.tbf": tbf(minimum_ram=300_000, fixed_ram=0x3FCA_0000),
+                }
+            )
+        )
+        self.assertEqual(self.run_main(), submit.DOES_NOT_FIT)
+        self.assertIn("nucleo-f411re: cortex-m4.tbf needs 40000 bytes of RAM", self.stdout)
+        self.assertIn(
+            "xiao-esp32c3: rv32imc.0x42100080.0x3FCA0000.tbf needs 300000 bytes of RAM, an app "
+            "linked at 0x3fca0000 has 256448 bytes, and no address on this board has a block",
+            self.stdout,
+        )
+        self.assertEqual(self.service.requests, [("GET", "/v1/status", None)])
+
     # The start.
 
     def without_token(self):
@@ -1049,6 +1204,75 @@ class SubmitTests(unittest.TestCase):
         summary = self.summary()
         self.assertEqual(summary.count("at its limit of 2000 bytes"), 2)
         self.assertLess(len(summary.encode("utf-8")), 4000 + 2 * 1000)
+
+
+class RamRefusalTests(unittest.TestCase):
+    """The cases of the tests of `check_ram` in src/preflight.rs of the harness."""
+
+    def test_a_fixed_address_outside_the_app_ram_is_refused(self):
+        for fixed in (0x2000_0000, 0x2002_0000):
+            self.assertTrue(
+                submit.ram_refusal(4096, fixed, F411_PREFLIGHT).startswith(
+                    f"is linked to use RAM from {fixed:#010x}, and the app RAM of the board is "
+                    "0x20004000 to 0x20020000"
+                )
+            )
+
+    def test_a_fixed_address_that_starts_a_block_passes(self):
+        for fixed, minimum_ram in ((0x2000_4000, 31_640), (0x2000_8000, 64_408), (0x2001_0000, 64_408), (0x2000_6000, 15_256)):
+            self.assertIsNone(submit.ram_refusal(minimum_ram, fixed, F411_PREFLIGHT))
+
+    def test_an_app_above_its_block_is_told_the_next_address(self):
+        self.assertIn(
+            "an app linked at 0x20004000 has 31640 bytes: link the app RAM at 0x20008000",
+            submit.ram_refusal(31_641, 0x2000_4000, F411_PREFLIGHT),
+        )
+
+    def test_an_address_that_starts_no_block_is_told_the_first_address(self):
+        self.assertIn(
+            "an app linked at 0x20004100 has 0 bytes: link the app RAM at 0x20004000",
+            submit.ram_refusal(4096, 0x2000_4100, F411_PREFLIGHT),
+        )
+
+    def test_an_app_above_the_largest_block_has_no_better_address(self):
+        self.assertIn(
+            "an app linked at 0x20008000 has 64408 bytes, and no address on this board has a block",
+            submit.ram_refusal(64_409, 0x2000_8000, F411_PREFLIGHT),
+        )
+
+    def test_a_position_independent_app_has_the_largest_block_of_the_board(self):
+        self.assertIsNone(submit.ram_refusal(64_408, None, F411_PREFLIGHT))
+        self.assertEqual(
+            submit.ram_refusal(64_409, None, F411_PREFLIGHT),
+            "needs 64409 bytes of RAM, and an app on this board has at most 64408 bytes: make "
+            "the stack, the heap or the static data smaller",
+        )
+
+    def test_a_tor_pmp_block_runs_from_its_start_to_the_end_of_the_app_ram(self):
+        app_ram_end = XIAO_PREFLIGHT["app_ram_start"] + XIAO_PREFLIGHT["app_ram_size"]
+        for start in (0x3FCA_0000, 0x3FCB_0004):
+            limit = app_ram_end - start - XIAO_PREFLIGHT["kernel_ram_bytes"]
+            self.assertIsNone(submit.ram_refusal(limit, start, XIAO_PREFLIGHT))
+            text = submit.ram_refusal(limit + 1, start, XIAO_PREFLIGHT)
+            self.assertIn(f"has {limit} bytes", text)
+            if start == 0x3FCA_0000:
+                self.assertIn("no address on this board has a block", text)
+            else:
+                self.assertIn("link the app RAM at 0x3fca0000", text)
+
+    def test_a_tor_pmp_refuses_a_start_that_is_not_a_multiple_of_4(self):
+        self.assertIn(
+            "an app linked at 0x3fca0002 has 0 bytes: link the app RAM at 0x3fca0000",
+            submit.ram_refusal(4096, 0x3FCA_0002, XIAO_PREFLIGHT),
+        )
+
+    def test_an_armv8_m_mpu_block_runs_from_its_start_to_the_end_of_the_app_ram(self):
+        app_ram_end = PICO_PREFLIGHT["app_ram_start"] + PICO_PREFLIGHT["app_ram_size"]
+        for start in (0x2000_8000, 0x2001_0020):
+            size = app_ram_end - start
+            limit = size - size % 32 - PICO_PREFLIGHT["kernel_ram_bytes"]
+            self.assertIsNone(submit.ram_refusal(limit, start, PICO_PREFLIGHT))
+            self.assertIn(f"has {limit} bytes", submit.ram_refusal(limit + 1, start, PICO_PREFLIGHT))
 
 
 if __name__ == "__main__":
