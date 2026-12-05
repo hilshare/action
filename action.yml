@@ -1,5 +1,5 @@
 name: HILShare
-description: Runs your Tock app on real dev boards through the HILShare service, and reports the result as a check.
+description: Run your embedded Rust or C++ code on five real dev boards, for free.
 branding:
   icon: cpu
   color: blue

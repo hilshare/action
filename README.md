@@ -184,7 +184,7 @@ use "Cite this repository" on this page, or this BibTeX:
   author = {Kathail, Anmol},
   title = {HILShare: Tock apps on real dev boards from GitHub Actions},
   url = {https://hilshare.dev},
-  version = {1.5.0},
+  version = {1.5.1},
   license = {Apache-2.0}
 }
 ```
