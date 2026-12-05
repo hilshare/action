@@ -218,9 +218,4 @@ Each contribution needs a signature on the contributor licence agreement.
 
 ## Licence
 
-This repository is open source under the [Apache License 2.0](LICENSE). The template repositories
-are also under that licence. The licence covers these repositories, and not the HILShare service,
-the harness or the kernel.
-
-HILShare is a trademark of Anmol Kathail. The licence covers the code, not the name. Fork it as
-you like, but give your fork a different name.
+This repository is open source under the [Apache License 2.0](LICENSE).
