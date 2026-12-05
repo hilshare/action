@@ -19,20 +19,6 @@ about 2 to 3 minutes:
 You don't need a board, a toolchain, a token or a secret: GitHub Actions builds your code, and my
 Pi runs it. Your GitHub account (or organization) must be at least 30 days old.
 
-## What you get
-
-Each run puts a table like this one in the summary of your workflow run, with the time of each check
-on each board. These figures are from [hilshare/examples](https://github.com/hilshare/examples):
-
-| Check | nucleo-f411re | raspberry-pi-pico-2 | xiao-esp32c3 | nrf52840-dk | nucleo-h753zi |
-|---|---|---|---|---|---|
-| sha256_4096_bytes | 1925.57 µs | 1526.64 µs | 2472.58 µs | 5709.85 µs | 330.77 µs |
-| aes128_4096_bytes | 11872.06 µs | 6586.00 µs | 6768.57 µs | 30003.45 µs | 1420.67 µs |
-| real_transform_256 | 5189.76 µs | 4134.02 µs | 3132.27 µs | 16563.68 µs | 945.36 µs |
-
-Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
-and system calls. The full board logs are in the step log.
-
 ## Add it to your own workflow
 
 Build your app file and add this step. The app file is a TAB: it holds one build of your app for
@@ -143,6 +129,20 @@ Nucleo-H753ZI, the FPU is double precision: a C or C++ app built with `-mfloat-a
 
 The step log has a group for each board, and the step summary shows the checks. The artifact of
 the step keeps the logs and the JUnit files for 7 days.
+
+## What you get
+
+Each run puts a table like this one in the summary of your workflow run, with the time of each check
+on each board. These figures are from [hilshare/examples](https://github.com/hilshare/examples):
+
+| Check | nucleo-f411re | raspberry-pi-pico-2 | xiao-esp32c3 | nrf52840-dk | nucleo-h753zi |
+|---|---|---|---|---|---|
+| sha256_4096_bytes | 1925.57 µs | 1526.64 µs | 2472.58 µs | 5709.85 µs | 330.77 µs |
+| aes128_4096_bytes | 11872.06 µs | 6586.00 µs | 6768.57 µs | 30003.45 µs | 1420.67 µs |
+| real_transform_256 | 5189.76 µs | 4134.02 µs | 3132.27 µs | 16563.68 µs | 945.36 µs |
+
+Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
+and system calls. The full board logs are in the step log.
 
 ## A required check
 
