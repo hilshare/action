@@ -363,7 +363,7 @@ On the nRF52840-DK, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so
 approximately 67.1 seconds at 64 MHz.
 
 On the Nucleo-H753ZI, the cycle counter is `CYCCNT` of the DWT. It has 32 bits, so it wraps after
-approximately 10.7 seconds at 400 MHz. A run has 10 s, so one section of a run can hold one wrap
+approximately 10.7 seconds at 400 MHz. A run has 15 s, so one section of a run can hold one wrap
 at most.
 
 `SKIP` shows that the app did not run that check. It is not a failure. The verdict comes

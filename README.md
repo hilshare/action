@@ -188,7 +188,7 @@ Codes 3, 4, 8, 10 and 11 are a problem on my side, not in your code.
 | Limit | Value |
 |---|---|
 | TAB | 1 MiB. If the builds of a large app go above it, make one TAB for each board |
-| A run | 10 s from the boot line to the exit line. [SPECS.md](SPECS.md) gives the attempts |
+| A run | 15 s from the boot line to the exit line. [SPECS.md](SPECS.md) gives the attempts |
 | Runs | 60 in a day for each account, from 00:00 UTC. Each board of a step is one run, and a cancelled or expired job counts |
 | Queue | 25 jobs for each board, and one job of your account on each board. The action waits and submits again |
 | Wait | 60 minutes in the queue, and 10 minutes for an outage |
