@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import signal
+import struct
 import sys
 import tarfile
 import threading
@@ -69,6 +70,40 @@ CANCEL_TIMEOUT_SECONDS = 5
 ANSWER_LIMIT_BYTES = 16777216
 # The service refuses a larger TAB.
 TAB_LIMIT_BYTES = 1048576
+# The TBF header, as the Tock loader reads it.
+TBF_SUFFIX = ".tbf"
+TBF_BASE_HEADER_BYTES = 16
+TBF_HEADER_VERSION = 2
+TBF_CHECKSUM_WORD = 3
+TBF_MAIN_ENTRY = 1
+TBF_FIXED_ADDRESSES_ENTRY = 5
+TBF_KERNEL_VERSION_ENTRY = 8
+TBF_PROGRAM_ENTRY = 9
+# The value length of each entry that the checks read. The loader refuses another length.
+TBF_ENTRY_LENGTHS = {
+    TBF_MAIN_ENTRY: 12,
+    TBF_FIXED_ADDRESSES_ENTRY: 8,
+    TBF_KERNEL_VERSION_ENTRY: 4,
+    TBF_PROGRAM_ENTRY: 20,
+}
+TBF_NO_FIXED_ADDRESS = 0xFFFFFFFF
+# The rules of the RAM block of a process: `ram_block` of `preflight` in /v1/status.
+CORTEX_M_MPU = "cortex-m-mpu"
+RISCV_PMP_TOR = "riscv-pmp-tor"
+CORTEX_M_MPU_V8M = "cortex-m-mpu-v8m"
+# A Cortex-M MPU block is a power of two from 512 bytes, at a multiple of half its size.
+CORTEX_M_MINIMUM_BLOCK_BYTES = 512
+RISCV_PMP_GRANULARITY_BYTES = 4
+ARMV8_M_MPU_GRANULARITY_BYTES = 32
+PREFLIGHT_NUMBER_KEYS = (
+    "app_flash_start",
+    "app_flash_size",
+    "app_ram_start",
+    "app_ram_size",
+    "kernel_ram_bytes",
+    "tock_kernel_major",
+    "tock_kernel_minor",
+)
 # GitHub refuses a step summary above 1 MiB. The lines outside the summaries of the boards are
 # below 1 KB for each board.
 SUMMARY_LIMIT_BYTES = 1000000
@@ -79,6 +114,7 @@ TABLE_LIMIT_BYTES = 200000
 THREAD_CHECK_SECONDS = 0.1
 
 HIGHEST_HARNESS_CODE = 11
+DOES_NOT_FIT = 2
 QUEUE_FULL = 20
 BOARD_NOT_AVAILABLE = 21
 REFUSED = 22
@@ -672,19 +708,211 @@ def without_heading(summary):
     return summary
 
 
-def tbf_names_in(tab):
-    """The TBF names of a TAB: each member `<name>.tbf`, without `.tbf`."""
+def tbf_files(tab):
+    """Each TBF of a TAB: its member name without `.tbf`, and its bytes."""
     try:
         with tarfile.open(fileobj=io.BytesIO(tab), mode="r:") as archive:
             return {
-                member.name[: -len(".tbf")]
+                member.name[: -len(TBF_SUFFIX)]: archive.extractfile(member).read()
                 for member in archive.getmembers()
-                if member.isfile() and member.name.endswith(".tbf")
+                if member.isfile() and member.name.endswith(TBF_SUFFIX)
             }
     except tarfile.TarError as error:
         raise Ended(
             WORKFLOW_INCORRECT, f"your app file isn't a TAB, the tar archive that elf2tab writes: {error}"
         ) from error
+
+
+def tbf_names_in(tab):
+    """The TBF names of a TAB: each member `<name>.tbf`, without `.tbf`."""
+    return set(tbf_files(tab))
+
+
+def preflight_limits(value):
+    """The `preflight` object of a board in /v1/status, or None when it is absent or not valid.
+    With None, the Pi alone checks the TAB."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("ram_block") not in (CORTEX_M_MPU, RISCV_PMP_TOR, CORTEX_M_MPU_V8M):
+        return None
+    for key in PREFLIGHT_NUMBER_KEYS:
+        number = value.get(key)
+        if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+            return None
+    return value
+
+
+def tbf_fields(tbf):
+    """(total size, minimum RAM, fixed RAM address or None, (major, minor) or None) of a TBF.
+    None when the loader refuses the header for another reason: the Pi then gives that refusal."""
+    if len(tbf) < TBF_BASE_HEADER_BYTES:
+        return None
+    version, header_size, total_size, _flags, stored = struct.unpack_from("<HHIII", tbf)
+    if version != TBF_HEADER_VERSION or not TBF_BASE_HEADER_BYTES <= header_size <= len(tbf):
+        return None
+    header = tbf[:header_size]
+    padded = header + bytes(-header_size % 4)
+    computed = 0
+    for word in range(len(padded) // 4):
+        if word != TBF_CHECKSUM_WORD:
+            computed ^= struct.unpack_from("<I", padded, word * 4)[0]
+    if computed != stored or total_size != len(tbf):
+        return None
+    values = {}
+    offset = TBF_BASE_HEADER_BYTES
+    while offset < header_size:
+        if offset + 4 > header_size:
+            return None
+        entry_type, length = struct.unpack_from("<HH", header, offset)
+        following = offset + 4 + length + (-length % 4)
+        if following > header_size:
+            return None
+        if entry_type in TBF_ENTRY_LENGTHS:
+            if entry_type in values or length != TBF_ENTRY_LENGTHS[entry_type]:
+                return None
+            values[entry_type] = header[offset + 4 : offset + 4 + length]
+        offset = following
+    program = values.get(TBF_PROGRAM_ENTRY) or values.get(TBF_MAIN_ENTRY)
+    if program is None:
+        return None
+    minimum_ram_size = struct.unpack_from("<I", program, 8)[0]
+    fixed_ram = None
+    if TBF_FIXED_ADDRESSES_ENTRY in values:
+        ram = struct.unpack_from("<I", values[TBF_FIXED_ADDRESSES_ENTRY])[0]
+        fixed_ram = None if ram == TBF_NO_FIXED_ADDRESS else ram
+    kernel_version = None
+    if TBF_KERNEL_VERSION_ENTRY in values:
+        kernel_version = struct.unpack_from("<HH", values[TBF_KERNEL_VERSION_ENTRY])
+    return total_size, minimum_ram_size, fixed_ram, kernel_version
+
+
+def next_multiple(value, step):
+    return -(-value // step) * step
+
+
+def largest_ram_block(fixed, limits):
+    """The largest block that the rule of the board gives at `fixed`, or at the first address
+    that the loader can use for an app with no fixed address. Zero when no block fits."""
+    app_ram_start = limits["app_ram_start"]
+    app_ram_end = app_ram_start + limits["app_ram_size"]
+    rule = limits["ram_block"]
+    if rule == CORTEX_M_MPU:
+        largest = 0
+        block = CORTEX_M_MINIMUM_BLOCK_BYTES
+        while True:
+            if fixed is None:
+                start = next_multiple(app_ram_start, block // 2)
+            elif fixed % (block // 2) == 0:
+                start = fixed
+            else:
+                return largest
+            if start + block > app_ram_end:
+                return largest
+            largest = block
+            block *= 2
+    granularity = RISCV_PMP_GRANULARITY_BYTES if rule == RISCV_PMP_TOR else ARMV8_M_MPU_GRANULARITY_BYTES
+    if fixed is None:
+        start = next_multiple(app_ram_start, granularity)
+    elif fixed % granularity == 0:
+        start = fixed
+    else:
+        return 0
+    size = max(0, app_ram_end - start)
+    return size if rule == RISCV_PMP_TOR else size - size % granularity
+
+
+def first_ram_block_start(needed, limits):
+    """The first address where the rule of the board gives a block of `needed` bytes, or None."""
+    app_ram_start = limits["app_ram_start"]
+    app_ram_end = app_ram_start + limits["app_ram_size"]
+    rule = limits["ram_block"]
+    if rule == CORTEX_M_MPU:
+        block = max(1 << (needed - 1).bit_length(), CORTEX_M_MINIMUM_BLOCK_BYTES)
+        start = next_multiple(app_ram_start, block // 2)
+        return start if start + block <= app_ram_end else None
+    if rule == RISCV_PMP_TOR:
+        start = next_multiple(app_ram_start, RISCV_PMP_GRANULARITY_BYTES)
+        return start if start + needed <= app_ram_end else None
+    start = next_multiple(app_ram_start, ARMV8_M_MPU_GRANULARITY_BYTES)
+    return start if start + next_multiple(needed, ARMV8_M_MPU_GRANULARITY_BYTES) <= app_ram_end else None
+
+
+def ram_refusal(minimum_ram_size, fixed, limits):
+    """Why the block of the app doesn't fit the rule of the board, or None. `check_ram` of the
+    harness."""
+    app_ram_start = limits["app_ram_start"]
+    app_ram_end = app_ram_start + limits["app_ram_size"]
+    if fixed is not None and not app_ram_start <= fixed < app_ram_end:
+        return (
+            f"is linked to use RAM from {fixed:#010x}, and the app RAM of the board is "
+            f"{app_ram_start:#010x} to {app_ram_end:#010x}: link the app RAM at "
+            f"{app_ram_start:#010x} (LIBTOCK_LINKER_RAM in libtock-rs; in libtock-c, the target "
+            f"<architecture>.<flash address>.{app_ram_start:#010x})"
+        )
+    block = largest_ram_block(fixed, limits)
+    needed = minimum_ram_size + limits["kernel_ram_bytes"]
+    if needed <= block:
+        return None
+    limit = max(0, block - limits["kernel_ram_bytes"])
+    if fixed is None:
+        return (
+            f"needs {minimum_ram_size} bytes of RAM, and an app on this board has at most "
+            f"{limit} bytes: make the stack, the heap or the static data smaller"
+        )
+    better = first_ram_block_start(needed, limits)
+    if better is None:
+        return (
+            f"needs {minimum_ram_size} bytes of RAM, an app linked at {fixed:#010x} has "
+            f"{limit} bytes, and no address on this board has a block of that size: make "
+            "the stack, the heap or the static data smaller"
+        )
+    return (
+        f"needs {minimum_ram_size} bytes of RAM, and an app linked at {fixed:#010x} has "
+        f"{limit} bytes: link the app RAM at {better:#010x} (LIBTOCK_LINKER_RAM "
+        "in libtock-rs; in libtock-c, the last address of the target name), or make "
+        "the stack, the heap or the static data smaller"
+    )
+
+
+def fit_refusal(tbf, limits):
+    """Why the loader of a board with `limits` skips `tbf`, or None. The flash size, the kernel
+    version and the RAM only; the Pi checks the rest."""
+    fields = tbf_fields(tbf)
+    if fields is None:
+        return None
+    total_size, minimum_ram_size, fixed_ram, kernel_version = fields
+    if total_size > limits["app_flash_size"]:
+        return (
+            f"is {total_size} bytes, and the app flash of the board is "
+            f"{limits['app_flash_size']} bytes: make the app smaller"
+        )
+    if kernel_version is not None:
+        major, minor = kernel_version
+        board_major, board_minor = limits["tock_kernel_major"], limits["tock_kernel_minor"]
+        if major != board_major or minor > board_minor:
+            return (
+                f"needs Tock kernel {major}.{minor}, and the kernel of the board is Tock "
+                f"{board_major}.{board_minor}: build the TAB with elf2tab "
+                f"--kernel-major {board_major} --kernel-minor {board_minor}"
+            )
+    return ram_refusal(minimum_ram_size, fixed_ram, limits)
+
+
+def fit_refusals(tab, boards, entries):
+    """`<board>: <name>.tbf <reason>` for each board whose loader skips its TBF of `tab`. The
+    TBF of a board is the first of its `tbf_names` that the TAB holds."""
+    files = tbf_files(tab)
+    refusals = []
+    for board in boards:
+        entry = entries.get(board) or {}
+        limits = preflight_limits(entry.get("preflight"))
+        name = next((name for name in entry.get("tbf_names") or [] if name in files), None)
+        if limits is None or name is None:
+            continue
+        reason = fit_refusal(files[name], limits)
+        if reason is not None:
+            refusals.append(f"{board}: {name}{TBF_SUFFIX} {reason}")
+    return refusals
 
 
 def service_boards():
@@ -712,32 +940,40 @@ def service_boards():
     ]
 
 
-def board_list(text, tab):
+def board_list(text, tab, check_fit=True):
     """The boards of the input `board`, in order. Each board that the service knows must take
-    a TBF of `tab`."""
+    a TBF of `tab`. With `check_fit`, the TBF of each board must fit the preflight limits that
+    the service gives for it."""
     boards = [] if text.strip() == ALL_BOARDS else [name for name in BOARD_SEPARATOR.split(text) if name]
     for board in boards:
         if boards.count(board) > 1:
             raise Ended(WORKFLOW_INCORRECT, f"the input board names {board} more than once")
     names = tbf_names_in(tab)
-    entries = {entry["board"]: entry.get("tbf_names") or [] for entry in service_boards()}
+    entries = {entry["board"]: entry for entry in service_boards()}
+    taken_names = {board: entry.get("tbf_names") or [] for board, entry in entries.items()}
     held = ", ".join(sorted(names)) or "no build"
     if text.strip() == ALL_BOARDS:
-        boards = [board for board, taken in entries.items() if any(name in names for name in taken)]
+        boards = [board for board, taken in taken_names.items() if any(name in names for name in taken)]
         if not boards:
             raise Ended(
                 WORKFLOW_INCORRECT,
                 f"none of the boards can run your app file. It has {held}, and the README of "
                 "hilshare/action lists the builds that each board takes",
             )
-        return boards
     for board in boards:
-        taken = entries.get(board)
+        taken = taken_names.get(board)
         if taken is not None and not any(name in names for name in taken):
             raise Ended(
                 WORKFLOW_INCORRECT,
                 f"your app file has no build for {board}. It has {held}, and {board} takes "
                 f"{' or '.join(taken)}. Add a build for {board}, or take it out of the input board",
+            )
+    if check_fit:
+        refusals = fit_refusals(tab, boards, entries)
+        if refusals:
+            raise Ended(
+                DOES_NOT_FIT,
+                "your app file doesn't fit, so nothing went to the boards: " + "; ".join(refusals),
             )
     return boards
 
@@ -1020,7 +1256,7 @@ def run(app, board_text, expected_exit_text, codes, service_failure="fail", rema
             return 0
         raise Ended(WORKFLOW_INCORRECT, NO_TOKEN_SENTENCE)
     tab = read_tab(app)
-    boards = board_list(board_text, tab)
+    boards = board_list(board_text, tab, check_fit=expected_exit != DOES_NOT_FIT)
     if len(boards) > 1:
         return run_boards(
             tab, app, boards, expected_exit, codes, warn, remaining, board_text.strip() != ALL_BOARDS
