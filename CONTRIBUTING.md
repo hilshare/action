@@ -9,9 +9,8 @@ Each contributor signs the [contributor licence agreement](CLA.md) one time. A b
 signature on your first pull request, and the signature takes one click.
 
 You keep the copyright of your contribution. The agreement gives Anmol Kathail a licence to it,
-with the right to sublicense it. This right lets HILShare change a licence later with no search for
-each earlier contributor. Each contribution stays available under the licence of the repository
-at the time of the contribution.
+with the right to sublicense it. Each contribution stays available under the licence of the
+repository at the time of the contribution.
 
 ## Before you open a pull request
 
