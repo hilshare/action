@@ -1,0 +1,30 @@
+name: Something broke
+description: A run gave a result that you did not expect, or the action did not work.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! What broke? Give the job ID, the board and the exit code, and I can find the run.
+        Do not put a secret in an issue.
+  - type: input
+    id: job
+    attributes:
+      label: Job ID
+      description: The first 8 characters are enough. The step summary and the log give it.
+      placeholder: 0b0d9c8e
+  - type: input
+    id: board
+    attributes:
+      label: Board
+      placeholder: nucleo-f411re
+  - type: input
+    id: exit-code
+    attributes:
+      label: Exit code
+      placeholder: "21"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true

@@ -1,5 +1,8 @@
 name: HILShare
-description: Runs a Tock app on a physical board through the HILShare service, and reports the exit code of the run.
+description: Runs your Tock app on real dev boards through the HILShare service, and reports the result as a check.
+branding:
+  icon: cpu
+  color: blue
 
 # The job needs `permissions: id-token: write`. The action needs no secret and nothing else on
 # a GitHub-hosted runner. README.md has the exit codes.
@@ -15,10 +18,14 @@ inputs:
     description: The exit code that the run must give, from 0 to 11. 0 is a pass, 1 is a fail and 9 is a fault.
     required: false
     default: "0"
+  service-failure:
+    description: fail (the default) or warn. With warn, a run that the service could not do (exit codes 20, 21, 23, 24, 25, 26 and 29) gives a warning and a green step, and an offline board ends the step at once. A failed check stays red.
+    required: false
+    default: fail
 
 outputs:
   exit-code:
-    description: The exit code of the run, or the exit code of the action. With more than one board, the code of the first board that did not give expected-exit. README.md has the table.
+    description: The exit code of the run, or the exit code of the action. With more than one board, the code of the first board that did not give expected-exit. Empty for a pull request from a fork. README.md has the table.
     value: ${{ steps.submit.outputs.exit-code }}
   job-id:
     description: The ID of the job in the service. It is empty if the service accepted no job. With more than one board, the IDs in the order of the boards, separated by commas.
@@ -39,9 +46,10 @@ runs:
         APP: ${{ inputs.app }}
         BOARD: ${{ inputs.board }}
         EXPECTED_EXIT: ${{ inputs.expected-exit }}
+        SERVICE_FAILURE: ${{ inputs.service-failure }}
       run: |
         if ! command -v python3 > /dev/null 2>&1; then
-          echo "::error::this runner has no python3; use a GitHub-hosted runner"
+          echo "::error::this runner has no python3. Use a GitHub-hosted runner"
           echo "exit-code=27" >> "$GITHUB_OUTPUT"
           exit 27
         fi

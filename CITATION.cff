@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: If HILShare helped your work, cite it with this entry.
+title: "HILShare: Tock apps on real dev boards from GitHub Actions"
+type: software
+authors:
+  - family-names: Kathail
+    given-names: Anmol
+url: "https://hilshare.dev"
+repository-code: "https://github.com/hilshare/action"
+license: Apache-2.0
+version: 1.5.0
+date-released: "2026-12-05"

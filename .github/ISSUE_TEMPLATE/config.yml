@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question
+    url: https://github.com/orgs/hilshare/discussions/categories/q-a
+    about: Ask in Q&A. Other people can find the answer there too.
+  - name: A security problem
+    url: https://github.com/hilshare/action/security/advisories/new
+    about: Report a vulnerability in private, not in an issue.

@@ -18,8 +18,8 @@ installs the first one that the TAB holds. For example, the Raspberry Pi Pico 2 
 
 Before HILShare looks for the board, it checks the TBF against the board definition. If a
 check fails, the run ends at exit code 2 with a sentence that names the correction, and
-HILShare does not install the app. `hilshare preflight --board <board> <app.tab>` does the same
-checks with no board.
+HILShare does not install the app. Before it sends the TAB, the action checks that the TAB holds
+a TBF of each board of the step.
 
 | Check | Value on the Nucleo-F411RE | Value on the XIAO ESP32-C3 | Value on the Raspberry Pi Pico 2 | Value on the nRF52840-DK | Value on the Nucleo-H753ZI |
 |---|---|---|---|---|---|
@@ -39,6 +39,9 @@ checks with no board.
 | A fixed flash address is the app flash start plus the header size plus the protected trailer | `0x08040000` plus those sizes | `0x42100000` plus those sizes | `0x10040000` plus those sizes | `0x00040000` plus those sizes | `0x08100000` plus those sizes |
 | A fixed RAM address is inside the app RAM | `0x20004000` to `0x20020000` | `0x3FCA0000` to `0x3FCDEE00` | `0x20008000` to `0x20082000` | `0x20010000` to `0x20040000` | `0x20004000` to `0x20020000` |
 | `minimum_ram_size` fits in the process block at the RAM address of the app | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" | Refer to "The RAM of an app" |
+
+The service of HILShare takes a TAB of 1048576 bytes or less. The limit of 16777216 bytes in the
+table is the limit of HILShare on the host.
 
 The Program entry, if present, gives `minimum_ram_size` and the protected trailer. If it is
 not present, the Main entry gives them. A TBF with no kernel version entry or no fixed
@@ -390,6 +393,9 @@ The start line is `HILSHARE_KERNEL_APP_START`. It shows that the process ran. Th
 that printed no start marker before the time limit had its chance, and a new attempt gives the
 same result. A kernel before version 0.4.0 prints no start line.
 
+A row with a new attempt starts the next attempt. When the last attempt also ends at such a row,
+the run ends at exit code 8. A run with one attempt keeps the code of its row.
+
 HILShare reads the kernel memory only if two conditions are true: the board definition has
 `[transport.kernel_memory]`, and the console carried no boot line. A boot line in the
 memory shows that the kernel booted and that the console did not deliver the line. HILShare
@@ -403,6 +409,9 @@ the kernel reports that the process ended.
 
 A panic before the boot line is not read, because HILShare reads nothing before the boot
 line. Such a run ends at code 10.
+
+The log and the JUnit file of a run have two copies. The action stores them in the artifact of
+its step for 7 days, and the service keeps its own copy for 2 hours after the end of the job.
 
 ## Lines that this document does not describe
 
