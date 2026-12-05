@@ -142,17 +142,17 @@ def status_with_preflight():
     return (status, {**answer, "boards": boards})
 
 
-def tbf(minimum_ram=4096, fixed_ram=None, kernel=(2, 3), code_bytes=64, sealed=True):
+def tbf(minimum_ram=4096, fixed_ram=None, kernel=(2, 3), code_bytes=64, sealed=True, fixed_flash=0xFFFFFFFF, enabled=True):
     """A TBF: a Program entry, a Fixed Addresses entry when `fixed_ram` is given, a Kernel
     Version entry when `kernel` is given, and `code_bytes` of code. `sealed=False` breaks the
     checksum."""
-    entries = struct.pack("<HHIIIII", 9, 20, 0x41, 0, minimum_ram, 0, 0)
+    entries = struct.pack("<HHIIIII", 9, 20, 1, 0, minimum_ram, 0, 0)
     if fixed_ram is not None:
-        entries += struct.pack("<HHII", 5, 8, fixed_ram, 0xFFFFFFFF)
+        entries += struct.pack("<HHII", 5, 8, fixed_ram, fixed_flash)
     if kernel is not None:
         entries += struct.pack("<HHHH", 8, 4, *kernel)
     header_size = 16 + len(entries)
-    header = struct.pack("<HHIII", 2, header_size, header_size + code_bytes, 1, 0) + entries
+    header = struct.pack("<HHIII", 2, header_size, header_size + code_bytes, 1 if enabled else 0, 0) + entries
     checksum = 0
     for word in range(len(header) // 4):
         if word != 3:
@@ -797,6 +797,24 @@ class SubmitTests(unittest.TestCase):
             "the TAB with elf2tab --kernel-major 2 --kernel-minor 3",
             self.stdout,
         )
+
+    def test_a_fixed_flash_address_that_the_board_does_not_use_is_exit_2(self):
+        self.start([])
+        self.service.status_answers = [status_with_preflight()]
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(fixed_ram=0x2000_4000, fixed_flash=0x0004_0040)}))
+        self.assertEqual(self.run_main(), submit.DOES_NOT_FIT)
+        self.assertIn(
+            "cortex-m4.tbf is linked to run its code from 0x00040040, and the board installs it so "
+            "that the code starts at 0x0804003c: link the app flash at 0x08040000",
+            self.stdout,
+        )
+
+    def test_a_disabled_tbf_goes_to_the_pi(self):
+        self.start([], routes=board_routes("nucleo-f411re", finished(2, PREFLIGHT_JUNIT)))
+        self.service.status_answers = [status_with_preflight()]
+        self.app.write_bytes(tab_of({"cortex-m4.tbf": tbf(minimum_ram=200_000, enabled=False)}))
+        self.assertEqual(self.run_main(), 2)
+        self.assertIn("POST", [method for method, _path, _credential in self.service.requests])
 
     def test_a_tbf_that_fits_is_submitted(self):
         self.start([], routes=board_routes("nucleo-f411re", finished(0)))

@@ -87,6 +87,7 @@ TBF_ENTRY_LENGTHS = {
     TBF_PROGRAM_ENTRY: 20,
 }
 TBF_NO_FIXED_ADDRESS = 0xFFFFFFFF
+TBF_ENABLED_FLAG = 1
 # The rules of the RAM block of a process: `ram_block` of `preflight` in /v1/status.
 CORTEX_M_MPU = "cortex-m-mpu"
 RISCV_PMP_TOR = "riscv-pmp-tor"
@@ -743,11 +744,11 @@ def preflight_limits(value):
 
 
 def tbf_fields(tbf):
-    """(total size, minimum RAM, fixed RAM address or None, (major, minor) or None) of a TBF.
-    None when the loader refuses the header for another reason: the Pi then gives that refusal."""
+    """The header fields that the checks read, or None when the loader refuses the header for
+    another reason: the Pi then gives that refusal."""
     if len(tbf) < TBF_BASE_HEADER_BYTES:
         return None
-    version, header_size, total_size, _flags, stored = struct.unpack_from("<HHIII", tbf)
+    version, header_size, total_size, flags, stored = struct.unpack_from("<HHIII", tbf)
     if version != TBF_HEADER_VERSION or not TBF_BASE_HEADER_BYTES <= header_size <= len(tbf):
         return None
     header = tbf[:header_size]
@@ -775,15 +776,25 @@ def tbf_fields(tbf):
     program = values.get(TBF_PROGRAM_ENTRY) or values.get(TBF_MAIN_ENTRY)
     if program is None:
         return None
-    minimum_ram_size = struct.unpack_from("<I", program, 8)[0]
-    fixed_ram = None
+    init_function_offset, protected_trailer_size, minimum_ram_size = struct.unpack_from("<III", program)
+    fixed_ram = fixed_flash = None
     if TBF_FIXED_ADDRESSES_ENTRY in values:
-        ram = struct.unpack_from("<I", values[TBF_FIXED_ADDRESSES_ENTRY])[0]
+        ram, flash = struct.unpack_from("<II", values[TBF_FIXED_ADDRESSES_ENTRY])
         fixed_ram = None if ram == TBF_NO_FIXED_ADDRESS else ram
+        fixed_flash = None if flash == TBF_NO_FIXED_ADDRESS else flash
     kernel_version = None
     if TBF_KERNEL_VERSION_ENTRY in values:
         kernel_version = struct.unpack_from("<HH", values[TBF_KERNEL_VERSION_ENTRY])
-    return total_size, minimum_ram_size, fixed_ram, kernel_version
+    return {
+        "total_size": total_size,
+        "enabled": flags & TBF_ENABLED_FLAG != 0,
+        "code_start": header_size + protected_trailer_size,
+        "entry_point": header_size + init_function_offset,
+        "minimum_ram_size": minimum_ram_size,
+        "fixed_ram": fixed_ram,
+        "fixed_flash": fixed_flash,
+        "kernel_version": kernel_version,
+    }
 
 
 def next_multiple(value, step):
@@ -875,19 +886,26 @@ def ram_refusal(minimum_ram_size, fixed, limits):
 
 
 def fit_refusal(tbf, limits):
-    """Why the loader of a board with `limits` skips `tbf`, or None. The flash size, the kernel
-    version and the RAM only; the Pi checks the rest."""
+    """Why the loader of a board with `limits` skips `tbf`, or None. The checks of `check_tbf` of
+    the harness, in its order: the flash size, the kernel version, the fixed flash address and the
+    RAM. Where the harness refuses first for another reason, None, and the Pi gives that refusal."""
     fields = tbf_fields(tbf)
     if fields is None:
         return None
-    total_size, minimum_ram_size, fixed_ram, kernel_version = fields
+    total_size = fields["total_size"]
     if total_size > limits["app_flash_size"]:
         return (
             f"is {total_size} bytes, and the app flash of the board is "
             f"{limits['app_flash_size']} bytes: make the app smaller"
         )
-    if kernel_version is not None:
-        major, minor = kernel_version
+    if (
+        not fields["enabled"]
+        or fields["code_start"] > total_size
+        or fields["entry_point"] >= total_size
+    ):
+        return None
+    if fields["kernel_version"] is not None:
+        major, minor = fields["kernel_version"]
         board_major, board_minor = limits["tock_kernel_major"], limits["tock_kernel_minor"]
         if major != board_major or minor > board_minor:
             return (
@@ -895,7 +913,15 @@ def fit_refusal(tbf, limits):
                 f"{board_major}.{board_minor}: build the TAB with elf2tab "
                 f"--kernel-major {board_major} --kernel-minor {board_minor}"
             )
-    return ram_refusal(minimum_ram_size, fixed_ram, limits)
+    expected = limits["app_flash_start"] + fields["code_start"]
+    if fields["fixed_flash"] is not None and fields["fixed_flash"] != expected:
+        return (
+            f"is linked to run its code from {fields['fixed_flash']:#010x}, and the board installs "
+            f"it so that the code starts at {expected:#010x}: link the app flash at "
+            f"{limits['app_flash_start']:#010x} (LIBTOCK_LINKER_FLASH in libtock-rs; in libtock-c, "
+            f"the target <architecture>.{expected:#010x}.<RAM address>)"
+        )
+    return ram_refusal(fields["minimum_ram_size"], fields["fixed_ram"], limits)
 
 
 def fit_refusals(tab, boards, entries):

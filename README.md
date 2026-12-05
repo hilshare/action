@@ -162,7 +162,7 @@ Codes 3, 4, 8, 10 and 11 are a problem on my side, not in your code.
 | Code | Description |
 |---|---|
 | 1 | The app reported `HILSHARE_RESULT=FAIL` |
-| 2 | The TAB doesn't fit the board, for example an app that asks for too much RAM. The error message gives the fix. The action catches too much RAM, a build too big for the flash, or a build for a newer kernel before it submits anything, so those don't use a run |
+| 2 | The TAB doesn't fit the board, for example an app that asks for too much RAM. The error message gives the fix. The action catches too much RAM, a build too big for the flash, a build linked at the wrong flash address, or a build for a newer kernel before it submits anything, so those don't use a run |
 | 3 | The Pi didn't find the board, or its console closed or never showed a boot line |
 | 4 | The install, the reset or the kernel memory command failed |
 | 5 | The kernel didn't load the app, or the app didn't start a run. The error message gives the reason |
