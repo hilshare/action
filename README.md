@@ -3,21 +3,41 @@
 [![Tested on HILShare](https://img.shields.io/badge/tested_on-HILShare-2457c5)](https://hilshare.dev)
 
 Run your embedded Rust, C or C++ code on five real dev boards on my desk, straight from GitHub
-Actions. It is free, and the result shows up as a check on your commit.
+Actions. It's free, and the result shows up as a check on your commit.
 
 ## Quick start
 
 The fastest start is a template. Each link opens the GitHub form for a new repository from the
-template. Your first push then runs on all five boards, and with an empty queue the results come
-back in about 2 to 3 minutes:
+template. Your first push runs on all five boards, and with an empty queue the results come back in
+about 2 to 3 minutes:
 
 - [A new repository from the Rust template](https://github.com/new?template_name=template-rust&template_owner=hilshare)
   ([read the template first](https://github.com/hilshare/template-rust))
 - [A new repository from the C and C++ template](https://github.com/new?template_name=template-cpp&template_owner=hilshare)
   ([read the template first](https://github.com/hilshare/template-cpp))
 
-To add HILShare to a workflow that you already have, build your app file and add this step. The app
-file is a TAB. It holds one TBF for each board, and a TBF is your app, built for one board.
+You don't need a board, a toolchain, a token or a secret: GitHub Actions builds your code, and my
+Pi runs it. Your GitHub account (or organization) must be at least 30 days old.
+
+## What you get
+
+Each run puts a table like this one in the summary of your workflow run, with the time of each check
+on each board. These figures are from [hilshare/examples](https://github.com/hilshare/examples):
+
+| Check | nucleo-f411re | raspberry-pi-pico-2 | xiao-esp32c3 | nrf52840-dk | nucleo-h753zi |
+|---|---|---|---|---|---|
+| sha256_4096_bytes | 1925.57 µs | 1526.64 µs | 2472.58 µs | 5709.85 µs | 330.77 µs |
+| aes128_4096_bytes | 11872.06 µs | 6586.00 µs | 6768.57 µs | 30003.45 µs | 1420.67 µs |
+| real_transform_256 | 5189.76 µs | 4134.02 µs | 3132.27 µs | 16563.68 µs | 945.36 µs |
+
+Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
+and system calls. The full board logs are in the step log.
+
+## Add it to your own workflow
+
+Build your app file and add this step. The app file is a TAB: it holds one build of your app for
+each board. The easy way to make one is to copy the `board/` folder of a template, whose
+`build-tab.sh` builds it.
 
 ```yaml
 permissions:
@@ -31,12 +51,12 @@ steps:
       board: all
 ```
 
-`board: all` runs on each board that your TAB has a build for. To select boards, give a list, for
+`board: all` runs on every board that your TAB has a build for. To pick boards, give a list, for
 example `board: nucleo-f411re, xiao-esp32c3`. The job needs `id-token: write`, because the service
 knows your account from the sign-in token that GitHub gives the job.
 
-Your app prints its checks, then pass or fail. [SPECS.md](SPECS.md) gives the lines.
-[hilshare/examples](https://github.com/hilshare/examples) has six apps with real libraries. The
+Your app prints its checks, then pass or fail. [SPECS.md](SPECS.md) has the exact lines.
+[hilshare/examples](https://github.com/hilshare/examples) has six apps with real libraries, and the
 [status page](https://hilshare.dev) shows the boards and the queue.
 
 ## How it works
@@ -46,8 +66,8 @@ written in Rust. Tock keeps each app in its own memory with the memory protectio
 chip. If your app crashes, only your app stops, and the board stays up for the next person.
 
 HILShare is for code that computes: algorithms, parsers, crypto, math. Your app gets a console, a
-cycle counter, the clock rate and an alarm. It cannot touch a peripheral or an interrupt, so
-drivers, an RTOS or a HAL do not run here.
+cycle counter, the clock rate and an alarm. It can't touch a peripheral or an interrupt, so
+drivers, an RTOS or a HAL won't run here.
 
 ## Why I built this
 
@@ -68,6 +88,9 @@ I connected it to github actions so you can natively add it as a simple CI step 
 | `xiao-esp32c3` | RV32IMC at 160 MHz | None |
 | `nrf52840-dk` | Cortex-M4F at 64 MHz | Single precision |
 | `nucleo-h753zi` | Cortex-M7 at 400 MHz | Double precision |
+
+The templates build with software floating point, so one build runs on every board. The details
+below say how to use the FPU.
 
 <details>
 <summary>Caches, RAM, build names and the FPU of each board</summary>
@@ -108,55 +131,56 @@ Nucleo-H753ZI, the FPU is double precision: a C or C++ app built with `-mfloat-a
 | Input | Default | Description |
 |---|---|---|
 | `app` | | The path of the TAB |
-| `board` | | A board, a list separated by commas or white space, or `all` |
-| `expected-exit` | `0` | The exit code that the run must give, from 0 to 11. Use 1 or 9 for an app that must fail or fault |
-| `service-failure` | `fail` | `warn` gives a warning, not a failure, when the service could not do the run. Refer to [A required check](#a-required-check) |
+| `board` | | A board, a list separated by commas or spaces, or `all` |
+| `expected-exit` | `0` | The exit code you expect, from 0 to 11. Use 1 or 9 for an app that must fail or crash |
+| `service-failure` | `fail` | `warn` gives a warning, not a failure, when a problem on my side stopped the run. See [A required check](#a-required-check) |
 
 | Output | Description |
 |---|---|
-| `exit-code` | The code of the first board, in list order, that did not give `expected-exit` |
+| `exit-code` | The code of the first board, in list order, that didn't give `expected-exit` |
 | `exit-codes` | A JSON object of each board and its exit code, for example `{"nucleo-f411re":0}` |
-| `job-id` | The IDs of the jobs, in the order of the boards, separated by commas |
+| `job-id` | The IDs of the jobs, in board order, separated by commas |
 
-The step log has a group for each board, and the step summary shows the checks. With more than one
-board, the summary starts with a table of the time of each check on each board. The artifact of the
-step keeps the log and the JUnit file for 7 days.
+The step log has a group for each board, and the step summary shows the checks. The artifact of
+the step keeps the logs and the JUnit files for 7 days.
 
 ## A required check
 
-If the check is required, an offline board stops each merge. Set `service-failure: warn`. Then a
-run that the service could not do (exit codes 20, 21, 23 to 26 and 29) gives a warning and a green
-step. A failed check stays red.
+If the check is required, an offline board blocks every merge. Set `service-failure: warn`. Then a
+run that a problem on my side stopped (exit codes 3, 4, 8, 10, 11, 20, 21, 23 to 26 and 29) gives
+a warning and a green step. A failed check stays red.
 
 A pull request from a fork or from Dependabot gets no sign-in token from GitHub. The step then
-prints a notice and stays green, and the boards run after the merge.
+prints a notice and stays green, so that green check doesn't mean the boards ran. They run after
+the merge.
 
 ## Exit codes
 
 If the run gives `expected-exit`, the step exits 0. If not, the step exits with one of these codes.
+Codes 3, 4, 8, 10 and 11 are a problem on my side, not in your code.
 
 | Code | Description |
 |---|---|
 | 1 | The app reported `HILSHARE_RESULT=FAIL` |
-| 2 | The TAB fails preflight, for example an app that asks for too much RAM. The error message gives the fix |
-| 3 | The host did not find the board, or the console closed or gave no boot line |
+| 2 | The TAB doesn't fit the board, for example an app that asks for too much RAM. The error message gives the fix |
+| 3 | The Pi didn't find the board, or its console closed or never showed a boot line |
 | 4 | The install, the reset or the kernel memory command failed |
-| 5 | The kernel did not load the app, or the app did not start a run. The error message gives the reason |
-| 6 | The app did not complete its run: a panic, an `assert` or a hang |
-| 7 | The board printed a line that [SPECS.md](SPECS.md) does not describe |
+| 5 | The kernel didn't load the app, or the app didn't start a run. The error message gives the reason |
+| 6 | The app didn't finish its run: a panic, an `assert` or a hang |
+| 7 | The board printed a line that [SPECS.md](SPECS.md) doesn't describe |
 | 8 | All attempts failed without a verdict |
 | 9 | The app faulted, for example with a stack overflow |
-| 10 | The board is not provisioned, or its kernel version is incorrect |
+| 10 | The board isn't set up, or it has the wrong kernel version |
 | 11 | The kernel panicked |
-| 20 | The queue of the board stayed full for 10 minutes. Run the job again later |
+| 20 | The queue of the board stayed full for 10 minutes. Try again later |
 | 21 | The board stayed offline for 10 minutes, or it is paused. The status page shows it |
 | 22 | The service refused the job, or the TAB is above 1 MiB. The error message gives the reason |
-| 23 | The host lost the job. Run the job again |
-| 24 | The job did not get to the board in 60 minutes |
+| 23 | The Pi lost the job. Try again |
+| 24 | The job didn't get to the board in 60 minutes |
 | 25 | The job expired, or it was cancelled |
-| 26 | The service did not answer. Run the job again later |
+| 26 | The service didn't answer. Try again later |
 | 27 | The workflow is incorrect, for example no `id-token: write`, no TAB, or a board with no build in the TAB. The error message names the problem |
-| 28 | The run gave 0, and `expected-exit` is not 0 |
+| 28 | The run passed, but `expected-exit` isn't 0 |
 | 29 | Your account used its 60 runs of the day |
 
 ## Limits
@@ -168,18 +192,18 @@ If the run gives `expected-exit`, the step exits 0. If not, the step exits with 
 | Runs | 60 in a day for each account, from 00:00 UTC. Each board of a step is one run, and a cancelled or expired job counts |
 | Queue | 25 jobs for each board, and one job of your account on each board. The action waits and submits again |
 | Wait | 60 minutes in the queue, and 10 minutes for an outage |
-| Account | 30 days old or more |
+| Account | 30 days old or more. For a repository of an organization, the age of the organization counts |
 | Files | 1 MiB for each log, JUnit file and summary, and 25 MB for each account. The service deletes your results 2 hours after the job |
 
 A private repository pays for the minutes that its job waits in the queue. A result is advisory, so
-do not use it as the only check on code that can cause harm. I can read your app while the job
-runs, so do not submit an app that you cannot show me.
+don't use it as the only check on code that can cause harm. I can read your app while the job
+runs, so don't submit an app that you can't show me.
 
 ## Stability
 
-A `v1` release keeps each input, each output and each exit code. The contract in
-[SPECS.md](SPECS.md) only grows, except in version 12. A kernel change gets a release note here
-first, because it can change the time of a check.
+A `v1` release keeps each input, each output and each exit code, and the contract in
+[SPECS.md](SPECS.md) only grows. A kernel change gets a release note here first, because it can
+change the time of a check.
 
 ## Cite HILShare
 
@@ -192,7 +216,6 @@ use "Cite this repository" on this page, or this BibTeX:
   author = {Kathail, Anmol},
   title = {HILShare: Tock apps on real dev boards from GitHub Actions},
   url = {https://hilshare.dev},
-  version = {1.5.1},
   license = {Apache-2.0}
 }
 ```
