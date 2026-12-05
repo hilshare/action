@@ -42,10 +42,10 @@ DAILY_LIMIT_RUNS = 60
 LOW_RUNS_COUNT = 10
 WAIT_MESSAGE_INTERVAL_SECONDS = 60
 # The last kernel change of the boards. Each kernel release note changes these four values.
-KERNEL_CHANGE_VERSION = "0.4.2"
+KERNEL_CHANGE_VERSION = "0.5.0"
 KERNEL_CHANGE_DATE = "2026-12-05"
-KERNEL_CHANGE_URL = "https://github.com/hilshare/action/releases/tag/v1.5.1"
-KERNEL_CHANGE_BOARDS = ("nucleo-h753zi",)
+KERNEL_CHANGE_URL = "https://github.com/hilshare/action/releases/tag/v1.6.1"
+KERNEL_CHANGE_BOARDS = ("nucleo-f411re", "raspberry-pi-pico-2", "xiao-esp32c3", "nrf52840-dk", "nucleo-h753zi")
 KERNEL_CHANGE_DAYS = 14
 
 # From the start of the step, in the queue and on owner_busy.

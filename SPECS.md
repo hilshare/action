@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 15. This document specifies the app file that HILShare accepts, the lines that a board
+Version 16. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -18,8 +18,8 @@ installs the first one that the TAB holds. For example, the Raspberry Pi Pico 2 
 
 Before HILShare looks for the board, it checks the TBF against the board definition. If a
 check fails, the run ends at exit code 2 with a sentence that names the correction, and
-HILShare does not install the app. Before it sends the TAB, the action checks that the TAB holds
-a TBF of each board of the step.
+HILShare does not install the app. `hilshare preflight --board <board> <app.tab>` does the same
+checks with no board.
 
 | Check | Value on the Nucleo-F411RE | Value on the XIAO ESP32-C3 | Value on the Raspberry Pi Pico 2 | Value on the nRF52840-DK | Value on the Nucleo-H753ZI |
 |---|---|---|---|---|---|
@@ -98,7 +98,7 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.4.1 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.5.0 clock_hz=100000000
 ␞HILSHARE_KERNEL_APP_START name=my-app
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
@@ -333,8 +333,9 @@ them:
 
 | Key | Meaning |
 |---|---|
-| `cycles` | The cycles of the timed section, net of the round trip of the cycle counter |
+| `cycles` | The cycles of the timed section, net of the round trip of the cycle counter. With several timed runs of a task, their mean |
 | `us` | `cycles × 1 000 000 / clock_hz`, in microseconds, as a decimal number |
+| `samples` | The count of the timed runs that `cycles` and `us` average |
 | `overhead_us` | The round trip of the cycle counter that the app subtracted, in microseconds |
 | `budget_us` | The time limit that the app set for the check, in whole microseconds |
 | `stack_bytes` | The peak stack depth during the check, in bytes, from the stack top |

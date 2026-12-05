@@ -15,7 +15,7 @@ import time
 import unittest
 import urllib.parse
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -899,13 +899,19 @@ class SubmitTests(unittest.TestCase):
         self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
         os.environ["BOARD"] = "nucleo-h753zi"
         self.app.write_bytes(tab_with("cortex-m7.tbf"))
-        with mock.patch.object(submit, "today", return_value=date(2026, 12, 10)):
+        with mock.patch.object(submit, "today", return_value=date.fromisoformat(submit.KERNEL_CHANGE_DATE) + timedelta(days=5)):
             self.run_main()
-        self.assertIn("the kernel of nucleo-h753zi to 0.4.2 on 2026-12-05", self.summary())
+        self.assertIn(
+            f"the kernel of nucleo-h753zi to {submit.KERNEL_CHANGE_VERSION} on {submit.KERNEL_CHANGE_DATE}",
+            self.summary(),
+        )
 
     def test_exit_1_on_a_board_without_the_kernel_change_gives_no_kernel_line(self):
         self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
-        with mock.patch.object(submit, "today", return_value=date(2026, 12, 10)):
+        with (
+            mock.patch.object(submit, "today", return_value=date.fromisoformat(submit.KERNEL_CHANGE_DATE) + timedelta(days=5)),
+            mock.patch.object(submit, "KERNEL_CHANGE_BOARDS", ("nucleo-h753zi",)),
+        ):
             self.run_main()
         self.assertNotIn("Heads up", self.summary())
 
@@ -913,7 +919,7 @@ class SubmitTests(unittest.TestCase):
         self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
         os.environ["BOARD"] = "nucleo-h753zi"
         self.app.write_bytes(tab_with("cortex-m7.tbf"))
-        with mock.patch.object(submit, "today", return_value=date(2026, 12, 20)):
+        with mock.patch.object(submit, "today", return_value=date.fromisoformat(submit.KERNEL_CHANGE_DATE) + timedelta(days=submit.KERNEL_CHANGE_DAYS + 1)):
             self.run_main()
         self.assertNotIn("Heads up", self.summary())
 
