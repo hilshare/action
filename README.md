@@ -226,8 +226,7 @@ Each submission accepts the [terms](TERMS.md). They say what the service stores.
 
 ## Contribute
 
-Each contribution needs a signature on the contributor licence agreement.
-[CONTRIBUTING.md](CONTRIBUTING.md) says why.
+Pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the steps.
 
 ## Licence
 
