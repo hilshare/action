@@ -20,6 +20,7 @@ Kathail operates the service. A submission of a job accepts these terms.
 - Do not print a secret from your app. The log goes to your workflow run and stays in the service
   for 2 hours.
 - The host installs your app on the board, so the operator can read it while the job runs.
+- The app stays in the flash of the board until a later job installs over it.
 
 ## What the service stores
 
@@ -29,7 +30,8 @@ Kathail operates the service. A submission of a job accepts these terms.
 | The owner ID, the repository name, the board, the times, the exit code and the install count of a job | 25 hours from the end of the job |
 | The actor ID, the event name, the Git ref, the commit SHA and the workflow ref of the OIDC token of a job | 25 hours from the end of the job |
 | The log, the JUnit file and the step summary of a run | 2 hours from the end of the job |
-| The job, the TAB, the log, the JUnit file and the step summary of a run that ended at exit code 11, a kernel panic | Until the operator examines the board and clears its pause |
+| The job, the TAB, the log, the JUnit file and the step summary of a run that ended at exit code 11, a kernel panic | Until the operator examines the job |
+| The ID of the job that gave an account its 10th kernel panic of a UTC day | Until the operator clears the hold of the account |
 | The owner ID and the creation time of the owner account, from the GitHub users API | With no time limit |
 | The ID of each OIDC token | Until 2 minutes after the token expires |
 
@@ -44,4 +46,4 @@ the account data.
 ## Contact
 
 Open an issue on [hilshare/action](https://github.com/hilshare/action/issues). To remove your data
-before its time, open an issue with your owner ID. Do not put a secret in an issue.
+before its time, email privacy@hilshare.dev with your owner ID. Do not put a secret in an issue.

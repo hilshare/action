@@ -41,6 +41,11 @@ steps:
 example `board: nucleo-f411re, xiao-esp32c3`. The job needs `id-token: write`, because the service
 knows your account from the sign-in token that GitHub gives the job.
 
+Give the HILShare step a job of its own, with just `contents: read` and `id-token: write`. Then
+the sign-in token can't reach a step that holds your other secrets. If you'd rather pick when
+you get action updates, pin a full commit SHA instead of `@v1`, like
+`hilshare/action@<sha> # v1.8.0`.
+
 Your app prints its checks, then pass or fail. [SPECS.md](SPECS.md) has the exact lines.
 [hilshare/examples](https://github.com/hilshare/examples) has six apps (sensor fusion, a Kalman
 filter and plain algorithms), and the [status page](https://hilshare.dev) shows the boards and the

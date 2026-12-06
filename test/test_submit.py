@@ -551,6 +551,33 @@ class SubmitTests(unittest.TestCase):
         self.assertNotIn("\x1b", self.stdout)
         self.assertIn("␞HILSHARE_KERNEL_BOOT", self.stdout)
 
+    def test_say_prints_one_line(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            submit.say("a\n::error::b")
+        self.assertEqual(stdout.getvalue(), "hilshare: a ::error::b\n")
+
+    def test_the_oidc_token_is_masked(self):
+        self.start([])
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            token = submit.oidc_token()
+        self.assertEqual(token, "token-1")
+        self.assertIn("::add-mask::token-1\n", stdout.getvalue())
+
+    def test_a_refusal_message_cannot_add_html_to_the_summary(self):
+        self.start([refusal(400, "request_invalid", "<img src=x>")])
+        self.assertEqual(self.run_main(), submit.REFUSED)
+        self.assertIn("&lt;img src=x&gt;", self.summary())
+        self.assertNotIn("<img", self.summary())
+
+    def test_each_step_has_a_folder_of_its_own(self):
+        self.start([])
+        first, second = submit.step_directory(), submit.step_directory()
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.is_dir() and second.is_dir())
+        self.assertEqual(first.parent, self.directory / "hilshare")
+
     def test_a_workflow_command_value_is_escaped(self):
         self.assertEqual(submit.escape_data("50%\r\nnext"), "50%25%0D%0Anext")
 
@@ -882,6 +909,13 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(outputs["exit-codes"], "{}")
         self.assertEqual(self.service.requests, [])
 
+    def test_a_pull_request_from_a_deleted_fork_is_a_fork(self):
+        self.start([])
+        event = self.directory / "event.json"
+        event.write_text(json.dumps({"pull_request": {"head": {"repo": None}}}))
+        os.environ.update({"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event)})
+        self.assertTrue(submit.is_fork_or_dependabot())
+
     def test_dependabot_gives_a_notice_and_exit_0(self):
         self.start([])
         self.without_token()
@@ -1022,6 +1056,16 @@ class SubmitTests(unittest.TestCase):
     def test_a_us_that_is_not_a_number_gives_only_the_status(self):
         table = submit.cross_board_table(["a"], {"a": self.junit_with(("crc32", "abc"))})
         self.assertIn("| crc32 | pass |", table)
+
+    def test_a_check_name_cannot_add_markdown_to_the_table(self):
+        text = submit.table_text("[x](http://a) | `b`")
+        for character in "[(|`":
+            for index, found in enumerate(text):
+                if found == character:
+                    self.assertEqual(text[index - 1], "\\", text)
+
+    def test_an_apostrophe_stays_an_entity(self):
+        self.assertEqual(submit.table_text("it's"), "it&#x27;s")
 
     def test_a_check_name_cannot_add_html_to_the_table(self):
         junit = '<?xml version="1.0"?><testsuites><testsuite><testcase name="&lt;b&gt;|x"/></testsuite></testsuites>'
@@ -1222,6 +1266,28 @@ class SubmitTests(unittest.TestCase):
         summary = self.summary()
         self.assertEqual(summary.count("at its limit of 2000 bytes"), 2)
         self.assertLess(len(summary.encode("utf-8")), 4000 + 2 * 1000)
+
+
+class TbfFilesTests(unittest.TestCase):
+    def assert_workflow_incorrect(self, tab):
+        with self.assertRaises(submit.Ended) as raised:
+            submit.tbf_files(tab)
+        self.assertEqual(raised.exception.code, submit.WORKFLOW_INCORRECT)
+
+    def test_a_tbf_name_two_times_is_refused(self):
+        self.assert_workflow_incorrect(tab_with("cortex-m4.tbf", "cortex-m4.tbf"))
+
+    def test_a_symbolic_link_is_refused(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            information = tarfile.TarInfo("cortex-m4.tbf")
+            information.type = tarfile.SYMTYPE
+            information.linkname = "/etc/passwd"
+            archive.addfile(information)
+        self.assert_workflow_incorrect(buffer.getvalue())
+
+    def test_a_member_above_the_limit_is_refused(self):
+        self.assert_workflow_incorrect(tab_of({"cortex-m4.tbf": bytes(submit.TAB_LIMIT_BYTES + 1)}))
 
 
 class RamRefusalTests(unittest.TestCase):

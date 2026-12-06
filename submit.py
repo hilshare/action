@@ -15,6 +15,7 @@ import signal
 import struct
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -194,8 +195,16 @@ def raise_cancelled(_signal_number, _frame):
 
 
 def say(text):
+    """One line of output. A line break in `text` becomes a space, so no part of `text` starts
+    a line, and thus no part is a workflow command."""
     with PRINT_LOCK:
-        print(f"hilshare: {text}")
+        print(f"hilshare: {text}".replace("\r", " ").replace("\n", " "))
+
+
+def mask(value):
+    """`::add-mask::`, so the runner shows `value` as `***` in the log."""
+    with PRINT_LOCK:
+        print(f"::add-mask::{value}")
 
 
 def escape_data(text):
@@ -293,14 +302,17 @@ def is_fork_or_dependabot():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
             event = json.load(event_file)
-        head = event["pull_request"]["head"]["repo"]["full_name"]
+        head_repository = event["pull_request"]["head"]["repo"]
     except (KeyError, OSError, TypeError, ValueError):
         return False
-    return head != os.environ.get("GITHUB_REPOSITORY")
+    # A deleted fork has no head repository. It is a fork all the same.
+    if head_repository is None:
+        return True
+    return head_repository.get("full_name") != os.environ.get("GITHUB_REPOSITORY")
 
 
 def oidc_token():
-    """A new token: the service accepts each token one time, and a refusal also uses it."""
+    """A new token: the service accepts each token one time."""
     if not has_token_request():
         raise Ended(WORKFLOW_INCORRECT, NO_TOKEN_SENTENCE)
     url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
@@ -308,6 +320,7 @@ def oidc_token():
     status, answer = send("GET", f"{url}&audience={OIDC_AUDIENCE}", request_token)
     if status != 200 or not answer.get("value"):
         raise Unavailable(f"GitHub didn't give a sign-in token (HTTP {status})")
+    mask(answer["value"])
     return answer["value"]
 
 
@@ -329,7 +342,7 @@ def refusal_ended(error, message, board, waited):
     if error == "board_paused":
         return Ended(
             BOARD_NOT_AVAILABLE,
-            f"{board} is paused after a kernel crash until I take a look. {SERVICE_URL} shows the boards",
+            f"{board} is paused until I take a look. {SERVICE_URL} shows the boards",
         )
     if error == "daily_limit":
         return Ended(
@@ -354,6 +367,7 @@ def submit(tab, board, deadline, prefix="", warn=False, remaining=None):
             if status == 201 and all(answer.get(key) for key in JOB_KEYS):
                 if not isinstance(answer["job_id"], str) or not JOB_ID.fullmatch(answer["job_id"]):
                     raise Ended(SERVICE_NOT_AVAILABLE, "the service sent a job ID that isn't valid")
+                mask(answer["job_token"])
                 count = answer.get("submissions_remaining")
                 if remaining is not None and isinstance(count, int) and not isinstance(count, bool):
                     remaining.append(count)
@@ -527,9 +541,17 @@ def junit_errors(junit):
     return sentences
 
 
+# Each character that GitHub Markdown reads as markup in a table cell. `#` is not markup in a
+# cell, and an escape of it breaks the entities of html.escape, such as `&#x27;`.
+TABLE_ESCAPES = str.maketrans({character: f"\\{character}" for character in "\\`*_[]()+-.!|~<>"})
+
+
 def table_text(text):
-    """App text for a table cell: HTML escaped, `|` escaped."""
-    return html.escape(text, quote=True).replace("|", "\\|")
+    """App text for a table cell: control characters removed, HTML escaped, then each
+    Markdown character escaped."""
+    return html.escape(CONTROL_CHARACTERS.sub("", text).replace("\n", " "), quote=True).translate(
+        TABLE_ESCAPES
+    )
 
 
 def check_results(junit):
@@ -593,9 +615,9 @@ def cross_board_table(boards, junits):
     size = sum(len(line.encode("utf-8")) + 1 for line in lines)
     for key in keys:
         name, occurrence = key
-        label = name if occurrence == 1 else f"{name} ({occurrence})"
+        label = table_text(name) if occurrence == 1 else f"{table_text(name)} ({occurrence})"
         row = (
-            f"| {table_text(label)} | "
+            f"| {label} | "
             + " | ".join(table_cell(results[board].get(key)) for board in boards)
             + " |"
         )
@@ -710,14 +732,25 @@ def without_heading(summary):
 
 
 def tbf_files(tab):
-    """Each TBF of a TAB: its member name without `.tbf`, and its bytes."""
+    """Each TBF of a TAB: its member name without `.tbf`, and its bytes. A sparse member, a
+    second member of one name, or a member above TAB_LIMIT_BYTES ends the step."""
+    not_valid = "your app file isn't a TAB that elf2tab writes"
     try:
         with tarfile.open(fileobj=io.BytesIO(tab), mode="r:") as archive:
-            return {
-                member.name[: -len(TBF_SUFFIX)]: archive.extractfile(member).read()
-                for member in archive.getmembers()
-                if member.isfile() and member.name.endswith(TBF_SUFFIX)
-            }
+            files = {}
+            for member in archive.getmembers():
+                if not member.name.endswith(TBF_SUFFIX):
+                    continue
+                if member.issparse() or not member.isfile():
+                    raise Ended(WORKFLOW_INCORRECT, f"{not_valid}: {member.name} isn't a plain file")
+                name = member.name[: -len(TBF_SUFFIX)]
+                if name in files:
+                    raise Ended(WORKFLOW_INCORRECT, f"{not_valid}: it has {member.name} twice")
+                data = archive.extractfile(member).read(TAB_LIMIT_BYTES + 1)
+                if len(data) > TAB_LIMIT_BYTES:
+                    raise Ended(WORKFLOW_INCORRECT, f"{not_valid}: {member.name} is over 1 MiB")
+                files[name] = data
+            return files
     except tarfile.TarError as error:
         raise Ended(
             WORKFLOW_INCORRECT, f"your app file isn't a TAB, the tar archive that elf2tab writes: {error}"
@@ -1009,6 +1042,14 @@ def sentence_case(text):
     return text[:1].upper() + text[1:]
 
 
+def step_directory():
+    """A new folder for this step under RUNNER_TEMP/hilshare. Two steps of one job with one app
+    and one board then share no file."""
+    parent = Path(os.environ["RUNNER_TEMP"]) / "hilshare"
+    parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="step-", dir=parent))
+
+
 def safe_name(text):
     """A name for a directory and an artifact."""
     return re.sub(r"[^A-Za-z0-9._-]", "-", text)
@@ -1146,7 +1187,7 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=F
     the summary follows list order after the last board ends. `listed`: the input board is a
     list, not all. The exit code of the step: that of the first board, in list order, that did
     not give `expected-exit`."""
-    parent = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-boards")
+    parent = step_directory() / safe_name(f"{Path(app).stem}-boards")
     share_bytes = max(0, SUMMARY_LIMIT_BYTES - TABLE_LIMIT_BYTES) // len(boards)
     jobs = {}
     answers = {}
@@ -1203,7 +1244,7 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=F
             blocks[board] = (
                 False,
                 f"NOT RUN (exit {ended.code})",
-                f"{sentence_case(ended.sentence)}.\n\nExit code {ended.code}. [What the exit codes mean]({README_URL}).",
+                f"{html.escape(sentence_case(ended.sentence))}.\n\nExit code {ended.code}. [What the exit codes mean]({README_URL}).",
             )
 
     write_summary(headline(boards, codes, expected_exit))
@@ -1289,7 +1330,7 @@ def run(app, board_text, expected_exit_text, codes, service_failure="fail", rema
         )
 
     board = boards[0]
-    directory = Path(os.environ["RUNNER_TEMP"]) / "hilshare" / safe_name(f"{Path(app).stem}-{board}")
+    directory = step_directory() / safe_name(f"{Path(app).stem}-{board}")
     try:
         exit_code, step_code = run_board(tab, board, expected_exit, directory, warn, remaining)
     except Cancelled:
@@ -1329,7 +1370,7 @@ def act():
     write_output("exit-code", ended.code)
     write_summary(
         f"### HILShare: couldn't run{'' if board_text.strip() == ALL_BOARDS else f' on {html.escape(board_text)}'}\n\n"
-        f"{sentence_case(ended.sentence)}.\n\n"
+        f"{html.escape(sentence_case(ended.sentence))}.\n\n"
         f"Exit code {ended.code}. [What the exit codes mean]({README_URL}).\n"
     )
     write_footer({}, 0, remaining)
