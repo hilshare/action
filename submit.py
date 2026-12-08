@@ -555,9 +555,10 @@ def table_text(text):
 
 
 def check_results(junit):
-    """Each check of a JUnit file in order: ((name, occurrence), (status, us, budget_us)). A
-    name on two lines gets occurrences 1 and 2. The testcases of the harness, named
-    `hilshare-…`, are not checks."""
+    """Each check of a JUnit file in order: ((name, occurrence), (status, us, budget_us,
+    wrong_answer)). A name on two lines gets occurrences 1 and 2. `wrong_answer`: the check line
+    has `expected=`, which hilshare/run writes only for a wrong answer. The testcases of the
+    harness, named `hilshare-…`, are not checks."""
     try:
         root = ElementTree.fromstring(junit)
     except ElementTree.ParseError:
@@ -575,27 +576,35 @@ def check_results(junit):
         else:
             status = "pass"
         fields = {}
+        wrong_answer = False
         for field in (testcase.findtext("system-out") or "").split():
             key, separator, value = field.partition("=")
             if separator and key in ("us", "budget_us") and US_VALUE.fullmatch(value):
                 fields[key] = value
+            if separator and key == "expected":
+                wrong_answer = True
         seen[name] = seen.get(name, 0) + 1
-        results.append(((name, seen[name]), (status, fields.get("us"), fields.get("budget_us"))))
+        results.append(((name, seen[name]), (status, fields.get("us"), fields.get("budget_us"), wrong_answer)))
     return results
 
 
 def table_cell(result):
-    """`12.95 µs`, or `**FAIL** 23.64 µs (budget 10 µs)` for a failed check."""
+    """`12.95 µs`; for a failed check, the wrong answer, the time above its budget, or both:
+    `**FAIL** wrong answer (12.90 µs)`, `**FAIL** 45.10 µs > 40 µs budget`,
+    `**FAIL** wrong answer, 45.10 µs > 40 µs budget`."""
     if result is None:
         return "-"
-    status, us, budget = result
+    status, us, budget, wrong_answer = result
     if status == "skip":
         return "skip"
-    time = f"{us} µs" if us is not None else ""
     if status == "pass":
-        return time or "pass"
-    words = ["**FAIL**"] + ([time] if time else []) + ([f"(budget {budget} µs)"] if budget else [])
-    return " ".join(words)
+        return f"{us} µs" if us is not None else "pass"
+    over_budget = us is not None and budget is not None and float(us) > float(budget)
+    if over_budget:
+        return f"**FAIL** {'wrong answer, ' if wrong_answer else ''}{us} µs > {budget} µs budget"
+    if wrong_answer:
+        return "**FAIL** wrong answer" + (f" ({us} µs)" if us is not None else "")
+    return "**FAIL**" + (f" {us} µs" if us is not None else "")
 
 
 def cross_board_table(boards, junits):
@@ -1055,6 +1064,19 @@ def safe_name(text):
     return re.sub(r"[^A-Za-z0-9._-]", "-", text)
 
 
+def heading(app):
+    """`HILShare (my-app)` from the stem of the TAB path, or `HILShare` with no stem."""
+    stem = safe_name(Path(app).stem) if app else ""
+    return f"HILShare ({stem})" if stem else "HILShare"
+
+
+def job_link(job_id):
+    """`<a href="https://hilshare.dev/#job-0b0d9c8e">0b0d9c8e</a>`: the row of the job on the
+    status page, for 24 h."""
+    short_id = job_id[:8]
+    return f'<a href="{SERVICE_URL}/#job-{short_id}">{short_id}</a>'
+
+
 def within_share(summary, share_bytes):
     """`summary`, or its whole lines that fit in `share_bytes` of UTF-8 with a note line."""
     data = summary.encode("utf-8")
@@ -1123,11 +1145,12 @@ def stored(answer, board, expected_exit, directory, prefix, summary_share_bytes,
         raise Ended(SERVICE_NOT_AVAILABLE, f"the service sent a result that isn't valid ({error!r})") from error
 
 
-def run_board(tab, board, expected_exit, directory, warn, remaining):
-    """One job on one board. The exit code of the run, and the exit code of the step."""
+def run_board(tab, app, board, expected_exit, directory, warn, remaining):
+    """One job on one board, under `### HILShare (my-app): nucleo-f411re PASS (exit 0) in 5 s`.
+    The exit code of the run, and the exit code of the step."""
     jobs = {}
     try:
-        _job, answer = obtain(tab, board, "", jobs, warn, remaining)
+        job, answer = obtain(tab, board, "", jobs, warn, remaining)
     except Cancelled:
         if board in jobs:
             cancel(jobs[board])
@@ -1140,7 +1163,8 @@ def run_board(tab, board, expected_exit, directory, warn, remaining):
         answer, board, expected_exit, directory, "", SUMMARY_LIMIT_BYTES, warn
     )
     outcome = outcome_text(exit_code, expected_exit, run_seconds(answer))
-    write_summary(f"### HILShare: {html.escape(board)} {outcome}\n")
+    write_summary(f"### {heading(app)}: {html.escape(board)} {outcome}\n")
+    write_summary(f"Job {job_link(job['job_id'])}.\n")
     write_summary(board_summary)
     if exit_code == expected_exit != 0:
         write_summary(f"\n{expected_note(expected_exit)}\n")
@@ -1165,9 +1189,9 @@ def warn_service_failure(board, code, sentence):
     )
 
 
-def headline(boards, codes, expected_exit):
-    """`### HILShare: all 5 boards passed`, or the count that gave `expected_exit` and the count
-    that could not run because of a problem on the side of the host or the service."""
+def headline(app, boards, codes, expected_exit):
+    """`### HILShare (my-app): all 5 boards passed`, or the count that gave `expected_exit` and
+    the count that could not run because of a problem on the side of the host or the service."""
     total = len(boards)
     gave_expected = sum(1 for board in boards if codes[board] == expected_exit)
     not_run = sum(
@@ -1179,7 +1203,7 @@ def headline(boards, codes, expected_exit):
         text = f"{gave_expected} of {total} boards gave the expected exit {expected_exit}"
     if not_run:
         text += f", {not_run} couldn't run"
-    return f"### HILShare: {text}\n"
+    return f"### {heading(app)}: {text}\n"
 
 
 def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=False):
@@ -1247,7 +1271,7 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=F
                 f"{html.escape(sentence_case(ended.sentence))}.\n\nExit code {ended.code}. [What the exit codes mean]({README_URL}).",
             )
 
-    write_summary(headline(boards, codes, expected_exit))
+    write_summary(headline(app, boards, codes, expected_exit))
     if expected_exit != 0 and any(codes[board] == expected_exit for board in boards):
         write_summary(f"{expected_note(expected_exit)}\n")
     table = cross_board_table(boards, junits)
@@ -1258,9 +1282,10 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=F
         write_summary(f"{kernel_line}\n")
     for board in boards:
         closed, outcome, text = blocks[board]
+        link = f" · job {job_link(jobs[board]['job_id'])}" if board in jobs else ""
         write_summary(
             f"<details{'' if closed else ' open'}><summary><strong>{html.escape(board)}</strong>: "
-            f"{outcome}</summary>\n\n{text}\n\n</details>\n"
+            f"{outcome}{link}</summary>\n\n{text}\n\n</details>\n"
         )
     write_footer({board: codes[board] for board in boards}, expected_exit, remaining)
     if parent.exists():
@@ -1317,7 +1342,7 @@ def run(app, board_text, expected_exit_text, codes, service_failure="fail", rema
     if not has_token_request():
         if is_fork_or_dependabot():
             print(f"::notice::{escape_data(FORK_NOTICE)}")
-            write_summary(f"### HILShare: skipped for this pull request\n\n{FORK_NOTICE}\n")
+            write_summary(f"### {heading(app)}: skipped for this pull request\n\n{FORK_NOTICE}\n")
             write_summary(f"[Board status]({SERVICE_URL})")
             write_output("exit-code", "")
             return 0
@@ -1332,7 +1357,7 @@ def run(app, board_text, expected_exit_text, codes, service_failure="fail", rema
     board = boards[0]
     directory = step_directory() / safe_name(f"{Path(app).stem}-{board}")
     try:
-        exit_code, step_code = run_board(tab, board, expected_exit, directory, warn, remaining)
+        exit_code, step_code = run_board(tab, app, board, expected_exit, directory, warn, remaining)
     except Cancelled:
         codes[board] = JOB_ENDED_WITH_NO_RESULT
         raise
@@ -1368,8 +1393,9 @@ def act():
     else:
         annotate(ended.sentence)
     write_output("exit-code", ended.code)
+    where = "" if board_text.strip() == ALL_BOARDS else f" on {html.escape(board_text)}"
     write_summary(
-        f"### HILShare: couldn't run{'' if board_text.strip() == ALL_BOARDS else f' on {html.escape(board_text)}'}\n\n"
+        f"### {heading(os.environ.get('APP', ''))}: couldn't run{where}\n\n"
         f"{html.escape(sentence_case(ended.sentence))}.\n\n"
         f"Exit code {ended.code}. [What the exit codes mean]({README_URL}).\n"
     )

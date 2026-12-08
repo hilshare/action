@@ -149,13 +149,15 @@ on each board. These figures are from [hilshare/examples](https://github.com/hil
 | a_star_path_64x64 | 11608.94 µs | 6603.84 µs | 6142.18 µs | 19654.85 µs | 1767.58 µs |
 
 Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
-and system calls. The full board logs are in the step log.
+and system calls. Each board links its job on [hilshare.dev](https://hilshare.dev), so you can
+quote the job ID if something looks off. The full board logs are in the step log.
 
 ## A required check
 
 If the check is required, an offline board blocks every merge. Set `service-failure: warn`. Then a
 run that a problem on my side stopped (exit codes 3, 4, 8, 10, 11, 20, 21, 23 to 26 and 29) gives
-a warning and a green step. A failed check stays red.
+a warning and a green step. An offline board also ends the step right away, so you don't wait 10
+minutes for it. A failed check stays red.
 
 A pull request from a fork or from Dependabot gets no sign-in token from GitHub. The step then
 prints a notice and stays green, so that green check doesn't mean the boards ran. They run after

@@ -324,7 +324,7 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual((directory / "hilshare.log").read_bytes(), b"text\r\n")
         self.assertEqual((directory / "hilshare-results.xml").read_text(), PASS_JUNIT)
         summary = self.summary()
-        self.assertTrue(summary.startswith("### HILShare: nucleo-f411re PASS (exit 0)\n"), summary)
+        self.assertTrue(summary.startswith("### HILShare (my-app): nucleo-f411re PASS (exit 0)\n"), summary)
         self.assertIn("The summary of the board.", summary)
         self.assertNotIn("### HILShare — exit 0", summary)
         self.assertNotIn("::error::", self.stdout)
@@ -401,7 +401,7 @@ class SubmitTests(unittest.TestCase):
                 self.assertEqual(self.outputs()["exit-code"], str(code))
                 if code == submit.REFUSED:
                     self.assertIn("the sentence", self.stdout)
-                self.assertIn("### HILShare: couldn't run on nucleo-f411re", self.summary())
+                self.assertIn("### HILShare (my-app): couldn't run on nucleo-f411re", self.summary())
 
     def test_a_short_outage_submits_again_with_a_new_token(self):
         self.start(
@@ -997,7 +997,7 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(summary.count("<details><summary><strong>"), 2)
         self.assertNotIn("<details open>", summary)
         self.assertEqual(summary.count("[Board status]"), 1)
-        self.assertIn("### HILShare: all 2 boards passed", summary)
+        self.assertIn("### HILShare (my-app): all 2 boards passed", summary)
 
     def test_a_failed_board_has_an_open_block(self):
         self.two_boards(finished(1, FAIL_JUNIT), finished(0))
@@ -1016,7 +1016,7 @@ class SubmitTests(unittest.TestCase):
         )
         os.environ.update({"BOARD": "nucleo-f411re, xiao-esp32c3", "SERVICE_FAILURE": "warn"})
         self.assertEqual(self.run_main(), 0)
-        self.assertIn("### HILShare: 1 of 2 boards passed, 1 couldn't run\n", self.summary())
+        self.assertIn("### HILShare (my-app): 1 of 2 boards passed, 1 couldn't run\n", self.summary())
 
     @staticmethod
     def junit_with(*checks):
@@ -1039,13 +1039,53 @@ class SubmitTests(unittest.TestCase):
 
     def test_a_failed_check_shows_its_own_budget(self):
         table = submit.cross_board_table(["a"], {"a": self.junit_with(("crc32", "23.64", "10", True))})
-        self.assertIn("| crc32 | **FAIL** 23.64 µs (budget 10 µs) |", table)
+        self.assertIn("| crc32 | **FAIL** 23.64 µs > 10 µs budget |", table)
 
     def test_a_name_on_two_lines_gives_two_rows(self):
         table = submit.cross_board_table(
-            ["a"], {"a": self.junit_with(("crc32", "1.00", "1", True), ("crc32", "2.00"))}
+            ["a"], {"a": self.junit_with(("crc32", "1.50", "1", True), ("crc32", "2.00"))}
         )
-        self.assertIn("| crc32 | **FAIL** 1.00 µs (budget 1 µs) |\n| crc32 (2) | 2.00 µs |", table)
+        self.assertIn("| crc32 | **FAIL** 1.50 µs > 1 µs budget |\n| crc32 (2) | 2.00 µs |", table)
+
+    def test_a_cell_names_a_wrong_answer(self):
+        self.assertEqual(submit.table_cell(("fail", "12.90", "40", True)), "**FAIL** wrong answer (12.90 µs)")
+        self.assertEqual(submit.table_cell(("fail", None, None, True)), "**FAIL** wrong answer")
+
+    def test_a_cell_names_a_missed_budget(self):
+        self.assertEqual(submit.table_cell(("fail", "45.10", "40", False)), "**FAIL** 45.10 µs > 40 µs budget")
+
+    def test_a_cell_names_both(self):
+        self.assertEqual(
+            submit.table_cell(("fail", "45.10", "40", True)), "**FAIL** wrong answer, 45.10 µs > 40 µs budget"
+        )
+
+    def test_a_cell_with_neither(self):
+        self.assertEqual(submit.table_cell(("fail", "12.90", "40", False)), "**FAIL** 12.90 µs")
+        self.assertEqual(submit.table_cell(("fail", None, None, False)), "**FAIL**")
+
+    def test_check_results_reads_a_wrong_answer(self):
+        junit = (
+            '<?xml version="1.0"?><testsuites><testsuite><testcase name="crc32">'
+            '<failure message="the app reported status=FAIL"/>'
+            "<system-out>HILSHARE_CHECK name=crc32 status=FAIL answer=deadbeef expected=414fa339 us=12.90 "
+            "budget_us=40</system-out></testcase></testsuite></testsuites>"
+        )
+        self.assertEqual(submit.check_results(junit), [(("crc32", 1), ("fail", "12.90", "40", True))])
+
+    def test_the_heading_names_the_app(self):
+        self.assertEqual(submit.heading("tab/my-app.tab"), "HILShare (my-app)")
+        self.assertEqual(submit.heading(""), "HILShare")
+        self.assertEqual(submit.heading("tab/a b*.tab"), "HILShare (a-b-)")
+
+    def test_one_board_links_its_job(self):
+        self.start([ACCEPTED, finished(0)])
+        self.run_main()
+        self.assertIn(f'Job <a href="{self.service.url()}/#job-{JOB_ID[:8]}">{JOB_ID[:8]}</a>.', self.summary())
+
+    def test_each_board_links_its_job(self):
+        self.two_boards(finished(0), finished(0))
+        self.run_main()
+        self.assertEqual(self.summary().count(f' · job <a href="{self.service.url()}/#job-'), 2)
 
     def test_a_check_missing_on_a_board_gives_a_dash(self):
         table = submit.cross_board_table(
