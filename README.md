@@ -216,8 +216,8 @@ change the time of a check.
 
 ## Cite HILShare
 
-Did HILShare help a paper, a class or a blog post? Tell me in
-[Show and tell](https://github.com/orgs/hilshare/discussions/categories/show-and-tell). To cite it,
+Did HILShare help a paper, a class or a blog post? Send it to
+[Show and tell](https://github.com/hilshare/show-and-tell). To cite it,
 use "Cite this repository" on this page, or this BibTeX:
 
 ```bibtex

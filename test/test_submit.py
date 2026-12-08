@@ -1140,6 +1140,7 @@ class SubmitTests(unittest.TestCase):
         self.run_main()
         summary = self.summary()
         self.assertIn("All 2 boards passed. If HILShare helped you", summary)
+        self.assertIn("[Show and tell](https://github.com/hilshare/show-and-tell)", summary)
         self.assertEqual(summary.count("img.shields.io/badge/tested_on-HILShare"), 1)
 
     def test_the_share_line_comes_once_in_a_job(self):

@@ -33,7 +33,7 @@ OIDC_AUDIENCE = "hilshare"
 # Cloudflare can refuse the default User-Agent of urllib.
 USER_AGENT = "hilshare-action/1"
 README_URL = "https://github.com/hilshare/action#exit-codes"
-SHOW_AND_TELL_URL = "https://github.com/orgs/hilshare/discussions/categories/show-and-tell"
+SHOW_AND_TELL_URL = "https://github.com/hilshare/show-and-tell"
 BADGE_MARKDOWN = (
     "[![Tested on HILShare](https://img.shields.io/badge/tested_on-HILShare-2457c5)]"
     "(https://hilshare.dev)"
@@ -700,8 +700,8 @@ def share_lines(board_count):
     marker.touch()
     passed = "It passed." if board_count == 1 else f"All {board_count} boards passed."
     return (
-        f"{passed} If HILShare helped you, I'd love to see it in [Show and tell]({SHOW_AND_TELL_URL}), "
-        "or you can add the badge to your README.\n\n"
+        f"{passed} If HILShare helped you, send it to [Show and tell]({SHOW_AND_TELL_URL}), where I "
+        "pick five favorites each month, or add the badge to your README.\n\n"
         f"<details><summary>The badge</summary>\n\n```markdown\n{BADGE_MARKDOWN}\n```\n\n</details>\n"
     )
 
