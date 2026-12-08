@@ -72,7 +72,7 @@ If you are a hobbyist/student writing embedded code, a common cheap test is runn
 
 For people who'd rather not deal with that, I figured heck, why don't I put five different boards on a Pi and open it to the world? Did I mention it's FREE?
 
-I connected it to github actions so you can natively add it as a simple CI step in your pipelines. To the end user, the experience is the same as any other pipeline step - you define your tests and HILShare takes care of the rest. It queues your stuff on your desired list of boards, runs it, and gives you the pass/fail results directly on your pipeline. You can monitor the queue here: https://hilshare.dev/
+I connected it to GitHub Actions so you can natively add it as a simple CI step in your pipelines. To the end user, the experience is the same as any other pipeline step - you define your tests and HILShare takes care of the rest. It queues your stuff on your desired list of boards, runs it, and gives you the pass/fail results directly on your pipeline. You can monitor the queue at [hilshare.dev](https://hilshare.dev).
 
 ## The boards
 
@@ -150,6 +150,10 @@ on each board. These figures are from [hilshare/examples](https://github.com/hil
 | turn_120_degrees | 1965.82 µs | 1152.50 µs | 33463.36 µs | 3234.90 µs | 380.09 µs |
 | track_200_steps | 5530.04 µs | 3626.56 µs | 59489.39 µs | 9981.00 µs | 997.28 µs |
 | a_star_path_64x64 | 11608.94 µs | 6603.84 µs | 6142.18 µs | 19654.85 µs | 1767.58 µs |
+
+In your run it looks like this, here with the template's one check:
+
+![The HILShare step summary of a template run: all 5 boards passed, with the time of crc32 on each board](https://raw.githubusercontent.com/hilshare/.github/main/profile/step-summary.png)
 
 Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
 and system calls. Each board links its job on [hilshare.dev](https://hilshare.dev), so you can
