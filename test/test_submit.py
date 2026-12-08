@@ -80,7 +80,7 @@ STATUS = (
     {
         "version": 1,
         "boards": [
-            {"board": "nucleo-f411re", "tbf_names": ["cortex-m4"]},
+            {"board": "nucleo-f411re", "tbf_names": ["cortex-m4.0x08040080.0x20008000", "cortex-m4"]},
             {"board": "raspberry-pi-pico-2", "tbf_names": ["cortex-m4.0x10040080.0x20008000", "cortex-m4"]},
             {"board": "xiao-esp32c3", "tbf_names": ["rv32imc.0x42100080.0x3FCA0000"]},
             {"board": "nrf52840-dk", "tbf_names": ["cortex-m4.0x00040080.0x20010000", "cortex-m4"]},
@@ -390,6 +390,8 @@ class SubmitTests(unittest.TestCase):
             "token_reused": (401, submit.REFUSED),
             "board_unknown": (404, submit.REFUSED),
             "owner_denied": (403, submit.REFUSED),
+            "owner_held": (403, submit.REFUSED),
+            "storage_limit": (429, submit.REFUSED),
             "account_unknown": (403, submit.REFUSED),
             "account_too_young": (403, submit.REFUSED),
             "daily_limit": (429, submit.DAILY_LIMIT),
@@ -399,9 +401,22 @@ class SubmitTests(unittest.TestCase):
                 self.start([refusal(status, error, "the sentence")] * 100)
                 self.assertEqual(self.run_main(), code)
                 self.assertEqual(self.outputs()["exit-code"], str(code))
-                if code == submit.REFUSED:
+                if code == submit.REFUSED and error not in ("owner_denied", "owner_held", "storage_limit"):
                     self.assertIn("the sentence", self.stdout)
                 self.assertIn("### HILShare (my-app): couldn't run on nucleo-f411re", self.summary())
+
+    def test_an_owner_refusal_gives_its_own_text_and_not_the_message(self):
+        cases = {
+            "owner_denied": "this account can't submit jobs to HILShare",
+            "owner_held": "your jobs crashed the kernel 10 times today, so your account is on hold until I take a look",
+            "storage_limit": "would go over the 25 MB limit. The files of a job go away 2 hours after it ends",
+        }
+        for error, text in cases.items():
+            with self.subTest(error=error):
+                self.start([refusal(403, error, "the message of the service")])
+                self.assertEqual(self.run_main(), submit.REFUSED)
+                self.assertIn(text, self.stdout)
+                self.assertNotIn("the message of the service", self.stdout + self.summary())
 
     def test_a_short_outage_submits_again_with_a_new_token(self):
         self.start(
@@ -743,6 +758,19 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual({request[1] for request in posts}, {f"/v1/jobs?board={board}" for board in boards})
         self.assertEqual(len({request[2] for request in posts}), 4)
 
+    def test_all_with_the_fixed_f411_name_runs_only_the_f411(self):
+        self.start([])
+        tab = tab_with("cortex-m4.0x08040080.0x20008000.tbf", "metadata.toml")
+        self.assertEqual(submit.board_list("all", tab, check_fit=False), ["nucleo-f411re"])
+
+    def test_all_with_plain_cortex_m4_runs_the_four_arm_boards(self):
+        self.start([])
+        tab = tab_with("cortex-m4.tbf", "metadata.toml")
+        self.assertEqual(
+            submit.board_list("all", tab, check_fit=False),
+            ["nucleo-f411re", "raspberry-pi-pico-2", "nrf52840-dk", "nucleo-h753zi"],
+        )
+
     def test_all_with_no_board_for_the_tab_is_a_workflow_error(self):
         self.start([STATUS])
         self.app.write_bytes(tab_with("cortex-m0.tbf"))
@@ -1004,6 +1032,19 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(self.run_main(), 1)
         self.assertIn("<details open><summary><strong>nucleo-f411re</strong>: FAIL (exit 1)", self.summary())
 
+    def test_one_board_gives_the_table_and_a_closed_block(self):
+        self.start([ACCEPTED, finished(0, self.junit_with(("crc32", "12.95")))])
+        self.assertEqual(self.run_main(), 0)
+        summary = self.summary()
+        self.assertIn("| Check | nucleo\\-f411re |\n|---|---|\n| crc32 | 12.95 µs |\n", summary)
+        self.assertIn("<details><summary><strong>nucleo-f411re</strong>: PASS (exit 0)</summary>", summary)
+        self.assertLess(summary.index("| crc32 |"), summary.index("<details>"))
+
+    def test_a_failed_board_alone_has_an_open_block(self):
+        self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
+        self.assertEqual(self.run_main(), 1)
+        self.assertIn("<details open><summary><strong>nucleo-f411re</strong>: FAIL (exit 1)", self.summary())
+
     def test_the_summary_ends_with_one_status_link(self):
         self.start([ACCEPTED, finished(0)])
         self.run_main()
@@ -1164,6 +1205,13 @@ class SubmitTests(unittest.TestCase):
             self.summary(),
         )
 
+    def test_the_kernel_line_joins_the_boards_with_commas_and_and(self):
+        with mock.patch.object(submit, "today", return_value=date.fromisoformat(submit.KERNEL_CHANGE_DATE)):
+            line = submit.kernel_change_line({"nucleo-f411re": 1, "xiao-esp32c3": 1, "nucleo-h753zi": 1})
+        self.assertIn("the kernel of nucleo-f411re, xiao-esp32c3 and nucleo-h753zi to", line)
+        self.assertEqual(submit.joined_with_and(["a", "b"]), "a and b")
+        self.assertEqual(submit.joined_with_and(["a"]), "a")
+
     def test_exit_1_on_a_board_without_the_kernel_change_gives_no_kernel_line(self):
         self.start([ACCEPTED, finished(1, FAIL_JUNIT)])
         with (
@@ -1208,6 +1256,13 @@ class SubmitTests(unittest.TestCase):
         self.assertIn("::warning::nucleo-f411re: no result because of a problem on my side (exit 4)", self.stdout)
         self.assertNotIn("::error::", self.stdout)
         self.assertEqual(self.outputs()["exit-code"], "4")
+
+    def test_warn_on_the_daily_limit_names_no_problem_on_my_side(self):
+        self.start([refusal(429, "daily_limit")])
+        os.environ["SERVICE_FAILURE"] = "warn"
+        self.assertEqual(self.run_main(), 0)
+        self.assertIn("::warning::nucleo-f411re: no result (exit 29): your account used all 60 runs", self.stdout)
+        self.assertNotIn("problem on my side", self.stdout)
 
     def test_fail_is_the_default(self):
         self.start([refusal(503, "board_paused")])

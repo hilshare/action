@@ -44,7 +44,10 @@ knows your account from the sign-in token that GitHub gives the job.
 Give the HILShare step a job of its own, with just `contents: read` and `id-token: write`. Then
 the sign-in token can't reach a step that holds your other secrets. If you'd rather pick when
 you get action updates, pin a full commit SHA instead of `@v1`, like
-`hilshare/action@<sha> # v1.8.0`.
+`hilshare/action@<sha> # v1.10.0`.
+
+Got several TABs? Run them as steps in one job, not as parallel matrix jobs. Each account gets one
+active job per board, so matrix jobs just wait on each other (`owner_busy`).
 
 Your app prints its checks, then pass or fail. [SPECS.md](SPECS.md) has the exact lines.
 [hilshare/examples](https://github.com/hilshare/examples) has six apps (sensor fusion, a Kalman
@@ -102,7 +105,7 @@ Each board takes one TBF name, or a list in order:
 
 | Board | Core | TBF names (the builds that the board takes), in order |
 |---|---|---|
-| `nucleo-f411re` | Cortex-M4F at 100 MHz | `cortex-m4` |
+| `nucleo-f411re` | Cortex-M4F at 100 MHz | `cortex-m4.0x08040080.0x20008000`, then `cortex-m4` |
 | `raspberry-pi-pico-2` | Cortex-M33 at 150 MHz | `cortex-m4.0x10040080.0x20008000`, then `cortex-m4` |
 | `xiao-esp32c3` | RV32IMC at 160 MHz | `rv32imc.0x42100080.0x3FCA0000` |
 | `nrf52840-dk` | Cortex-M4F at 64 MHz | `cortex-m4.0x00040080.0x20010000`, then `cortex-m4` |
@@ -155,9 +158,9 @@ quote the job ID if something looks off. The full board logs are in the step log
 ## A required check
 
 If the check is required, an offline board blocks every merge. Set `service-failure: warn`. Then a
-run that a problem on my side stopped (exit codes 3, 4, 8, 10, 11, 20, 21, 23 to 26 and 29) gives
-a warning and a green step. An offline board also ends the step right away, so you don't wait 10
-minutes for it. A failed check stays red.
+run that a problem on my side stopped (exit codes 3, 4, 8, 10, 11, 20, 21 and 23 to 26), or that
+hit your daily limit (exit 29), gives a warning and a green step. An offline board also ends the
+step right away, so you don't wait 10 minutes for it. A failed check stays red.
 
 A pull request from a fork or from Dependabot gets no sign-in token from GitHub. The step then
 prints a notice and stays green, so that green check doesn't mean the boards ran. They run after

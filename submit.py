@@ -40,6 +40,11 @@ BADGE_MARKDOWN = (
 )
 # The submissions of an owner in a UTC day. The service gives the rest in each 201 answer.
 DAILY_LIMIT_RUNS = 60
+# The job files that the service keeps for an owner, and the hours it keeps them after a job ends.
+STORAGE_LIMIT_MEGABYTES = 25
+STORAGE_HOURS = 2
+# The kernel panics of an owner in a UTC day at which the service holds the owner.
+PANIC_HOLD_COUNT = 10
 # At this count or fewer, the step gives a notice.
 LOW_RUNS_COUNT = 10
 WAIT_MESSAGE_INTERVAL_SECONDS = 60
@@ -127,8 +132,8 @@ SERVICE_NOT_AVAILABLE = 26
 WORKFLOW_INCORRECT = 27
 UNEXPECTED_PASS = 28
 DAILY_LIMIT = 29
-# The exit codes of a problem on the side of the host or the service, not of the app.
-# `service-failure: warn` turns them into a warning.
+# The exit codes of a problem on the side of the host or the service, not of the app, and the
+# daily limit. `service-failure: warn` turns them into a warning.
 SERVICE_FAILURE_CODES = {3, 4, 8, 10, 11, 20, 21, 23, 24, 25, 26, 29}
 # A plain meaning of each exit code of the harness.
 EXIT_MEANINGS = {
@@ -349,6 +354,21 @@ def refusal_ended(error, message, board, waited):
             DAILY_LIMIT,
             f"your account used all {DAILY_LIMIT_RUNS} runs for today. The count resets at 00:00 UTC",
         )
+    if error == "storage_limit":
+        return Ended(
+            REFUSED,
+            f"with this TAB, your account's job files on the service would go over the "
+            f"{STORAGE_LIMIT_MEGABYTES} MB limit. The files of a job go away {STORAGE_HOURS} hours "
+            "after it ends, so try again later",
+        )
+    if error == "owner_held":
+        return Ended(
+            REFUSED,
+            f"your jobs crashed the kernel {PANIC_HOLD_COUNT} times today, so your account is on "
+            "hold until I take a look",
+        )
+    if error == "owner_denied":
+        return Ended(REFUSED, "this account can't submit jobs to HILShare")
     return Ended(REFUSED, f"the service didn't accept the job ({error}): {message}")
 
 
@@ -675,6 +695,13 @@ def today():
     return datetime.now(timezone.utc).date()
 
 
+def joined_with_and(names):
+    """`a`, `a and b`, `a, b and c`."""
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def kernel_change_line(codes):
     """A line for a board of the kernel change at exit 1 within KERNEL_CHANGE_DAYS of it, or
     None."""
@@ -684,7 +711,7 @@ def kernel_change_line(codes):
     if (today() - date.fromisoformat(KERNEL_CHANGE_DATE)).days > KERNEL_CHANGE_DAYS:
         return None
     return (
-        f"Heads up: I updated the kernel of {' and '.join(changed)} to {KERNEL_CHANGE_VERSION} on "
+        f"Heads up: I updated the kernel of {joined_with_and(changed)} to {KERNEL_CHANGE_VERSION} on "
         f"{KERNEL_CHANGE_DATE}, and that can move the time of a check. If a time budget failed, it "
         f"might just need a new figure. [What changed]({KERNEL_CHANGE_URL})."
     )
@@ -708,7 +735,7 @@ def share_lines(board_count):
 
 def write_footer(codes, expected_exit, remaining):
     """The share line, the remaining runs and the status link, at the end of the step summary.
-    The artifact link of action.yml continues the last line."""
+    The artifact link and the `---` of action.yml follow the last line."""
     if codes and expected_exit == 0 and all(code == 0 for code in codes.values()):
         shared = share_lines(len(codes))
         if shared:
@@ -728,6 +755,14 @@ def expected_note(expected_exit):
     return (
         f"This step expected exit {expected_exit} and got it, so the step is green. "
         "The red result above is the one you asked for."
+    )
+
+
+def board_block(board, gave_expected, outcome, text, link=""):
+    """The `<details>` block of a board: closed when it gave expected-exit."""
+    return (
+        f"<details{'' if gave_expected else ' open'}><summary><strong>{html.escape(board)}</strong>: "
+        f"{outcome}{link}</summary>\n\n{text}\n\n</details>\n"
     )
 
 
@@ -1165,12 +1200,15 @@ def run_board(tab, app, board, expected_exit, directory, warn, remaining):
     outcome = outcome_text(exit_code, expected_exit, run_seconds(answer))
     write_summary(f"### {heading(app)}: {html.escape(board)} {outcome}\n")
     write_summary(f"Job {job_link(job['job_id'])}.\n")
-    write_summary(board_summary)
     if exit_code == expected_exit != 0:
-        write_summary(f"\n{expected_note(expected_exit)}\n")
+        write_summary(f"{expected_note(expected_exit)}\n")
+    table = cross_board_table([board], {board: answer["result"]["junit"]})
+    if table:
+        write_summary(table)
     kernel_line = kernel_change_line({board: exit_code})
     if kernel_line is not None:
-        write_summary(f"\n{kernel_line}\n")
+        write_summary(f"{kernel_line}\n")
+    write_summary(board_block(board, exit_code == expected_exit, outcome, board_summary))
     return exit_code, step_code
 
 
@@ -1184,9 +1222,9 @@ def cancel_all(jobs):
 
 
 def warn_service_failure(board, code, sentence):
-    print(
-        f"::warning::{escape_data(f'{board}: no result because of a problem on my side (exit {code}): {sentence}')}"
-    )
+    """The daily limit is the owner's own, so its warning names no problem on my side."""
+    cause = "" if code == DAILY_LIMIT else " because of a problem on my side"
+    print(f"::warning::{escape_data(f'{board}: no result{cause} (exit {code}): {sentence}')}")
 
 
 def headline(app, boards, codes, expected_exit):
@@ -1283,10 +1321,7 @@ def run_boards(tab, app, boards, expected_exit, codes, warn, remaining, listed=F
     for board in boards:
         closed, outcome, text = blocks[board]
         link = f" · job {job_link(jobs[board]['job_id'])}" if board in jobs else ""
-        write_summary(
-            f"<details{'' if closed else ' open'}><summary><strong>{html.escape(board)}</strong>: "
-            f"{outcome}{link}</summary>\n\n{text}\n\n</details>\n"
-        )
+        write_summary(board_block(board, closed, outcome, text, link))
     write_footer({board: codes[board] for board in boards}, expected_exit, remaining)
     if parent.exists():
         write_output("directory", parent)

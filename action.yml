@@ -19,7 +19,7 @@ inputs:
     required: false
     default: "0"
   service-failure:
-    description: fail (the default) or warn. With warn, a run that failed because of a problem on my side (exit codes 3, 4, 8, 10, 11, 20, 21, 23 to 26 and 29) gives a warning and a green step, and an offline board ends the step at once. A failed check stays red.
+    description: fail (the default) or warn. With warn, a run that failed because of a problem on my side (exit codes 3, 4, 8, 10, 11, 20, 21 and 23 to 26) or your daily limit (exit 29) gives a warning and a green step, and an offline board ends the step at once. A failed check stays red.
     required: false
     default: fail
 
@@ -65,10 +65,15 @@ runs:
         overwrite: true
         retention-days: 7
 
-    - name: Link the artifact from the step summary
-      if: ${{ always() && steps.upload.outputs.artifact-url != '' }}
+    # submit.py ends the summary with the status link, and the artifact link continues its
+    # paragraph. The `---` separates the summaries of two steps in one job.
+    - name: End the step summary
+      if: ${{ always() }}
       shell: bash
       env:
         ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
-      # submit.py ends the summary with the status link, and this line continues its paragraph.
-      run: echo "· [Logs and JUnit files]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
+      run: |
+        if [ -n "$ARTIFACT_URL" ]; then
+          echo "· [Logs and JUnit files]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        printf '\n---\n' >> "$GITHUB_STEP_SUMMARY"
