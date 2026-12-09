@@ -153,7 +153,7 @@ on each board. These figures are from [hilshare/examples](https://github.com/hil
 
 In your run it looks like this, here with the template's one check:
 
-![The HILShare step summary of a template run: all 5 boards passed, with the time of crc32 on each board](https://raw.githubusercontent.com/hilshare/.github/main/profile/step-summary.png)
+![The HILShare step summary of a template run: all 5 boards passed, with the time of fibonacci on each board](https://raw.githubusercontent.com/hilshare/.github/main/profile/step-summary.png)
 
 Below the table you get the checks of each board and what the kernel measured: flash, RAM, stack
 and system calls. Each board links its job on [hilshare.dev](https://hilshare.dev), so you can
