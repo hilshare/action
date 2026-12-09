@@ -7,17 +7,17 @@ Actions. It's free, and the result shows up as a check on your commit.
 
 ## Quick start
 
-The fastest start is a template. Each link opens the GitHub form for a new repository from the
-template. Your first push runs on all five boards, and with an empty queue the results come back in
-about 2 to 3 minutes:
+The fastest start is a template. Open one and hit "Use this template". Your first push runs on all
+five boards, and with an empty queue the results come back in about 2 to 3 minutes:
 
-- [A new repository from the Rust template](https://github.com/new?template_name=template-rust&template_owner=hilshare)
-  ([read the template first](https://github.com/hilshare/template-rust))
-- [A new repository from the C and C++ template](https://github.com/new?template_name=template-cpp&template_owner=hilshare)
-  ([read the template first](https://github.com/hilshare/template-cpp))
+- [The Rust template](https://github.com/hilshare/template-rust)
+  ([or make a repo from it in one click](https://github.com/new?template_name=template-rust&template_owner=hilshare))
+- [The C and C++ template](https://github.com/hilshare/template-cpp)
+  ([or make a repo from it in one click](https://github.com/new?template_name=template-cpp&template_owner=hilshare))
 
 You don't need a board, a toolchain, a token or a secret: GitHub Actions builds your code, and my
-Pi runs it. Your GitHub account (or organization) must be at least 30 days old.
+Pi runs it. Your GitHub account (or organization) must be at least 30 days old, and the boards are
+open every day from 8 AM to 2 PM US Central time.
 
 ## Add it to your own workflow
 
@@ -209,6 +209,7 @@ Codes 3, 4, 8, 10 and 11 are a problem on my side, not in your code.
 | Queue | 25 jobs for each board, and one job of your account on each board. The action waits and submits again |
 | Wait | 60 minutes in the queue, and 10 minutes for an outage |
 | Account | 30 days old or more. For a repository of an organization, the age of the organization counts |
+| Hours | Every day from 8 AM to 2 PM US Central time. Outside them, the service turns the job down right away (exit 22) |
 | Files | 1 MiB for each log, JUnit file and summary, and 25 MB for each account. The service deletes your results 2 hours after the job |
 
 A private repository pays for the minutes that its job waits in the queue. A result is advisory, so
