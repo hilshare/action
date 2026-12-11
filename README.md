@@ -118,9 +118,11 @@ The FPU is on for all four Arm boards, and the templates use it. Rust builds for
 `thumbv7em-none-eabihf` with `-C target-cpu=cortex-m4` on the F411 and the nRF52840-DK, for
 `thumbv8m.main-none-eabihf` with `-C target-cpu=cortex-m33` on the Pico 2, and with
 `-C target-cpu=cortex-m7` on the Nucleo-H753ZI. C++ builds with `-O3` and `-fno-math-errno`, and
-adds `-mfloat-abi=softfp` with `-mfpu=fpv4-sp-d16`, or `-mfpu=fpv5-d16` on the Nucleo-H753ZI.
-So `f32` runs on the FPU of all four, and `f64` runs in hardware on the Nucleo-H753ZI only. The
-XIAO ESP32-C3 has no FPU.
+adds `-mfloat-abi=softfp` with `-mfpu=fpv4-sp-d16` on the F411 and the nRF52840-DK,
+`-mcpu=cortex-m33 -mfpu=fpv5-sp-d16` on the Pico 2, or `-mfpu=fpv5-d16` on the Nucleo-H753ZI.
+It links the FPU builds of newlib that come with libtock-c, so `sinf` and the other math calls
+use the FPU too. `f32` runs on the FPU of all four, and `f64` runs in hardware on the
+Nucleo-H753ZI only. The XIAO ESP32-C3 has no FPU.
 
 </details>
 
