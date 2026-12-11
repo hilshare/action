@@ -48,10 +48,11 @@ PANIC_HOLD_COUNT = 10
 # At this count or fewer, the step gives a notice.
 LOW_RUNS_COUNT = 10
 WAIT_MESSAGE_INTERVAL_SECONDS = 60
-# The last kernel change of the boards. Each kernel release note changes these four values.
-KERNEL_CHANGE_VERSION = "0.5.0"
-KERNEL_CHANGE_DATE = "2026-12-05"
-KERNEL_CHANGE_URL = "https://github.com/hilshare/action/releases/tag/v1.6.1"
+# The last kernel change that moved the time of a check. Such a kernel release changes these four
+# values.
+KERNEL_CHANGE_VERSION = "0.6.0"
+KERNEL_CHANGE_DATE = "2026-12-10"
+KERNEL_CHANGE_URL = "https://github.com/hilshare/action/releases/tag/v1.10.1"
 KERNEL_CHANGE_BOARDS = ("nucleo-f411re", "raspberry-pi-pico-2", "xiao-esp32c3", "nrf52840-dk", "nucleo-h753zi")
 KERNEL_CHANGE_DAYS = 14
 

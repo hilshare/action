@@ -44,7 +44,7 @@ knows your account from the sign-in token that GitHub gives the job.
 Give the HILShare step a job of its own, with just `contents: read` and `id-token: write`. Then
 the sign-in token can't reach a step that holds your other secrets. If you'd rather pick when
 you get action updates, pin a full commit SHA instead of `@v1`, like
-`hilshare/action@<sha> # v1.10.1`.
+`hilshare/action@<sha> # v1.10.2`.
 
 Got several TABs? Run them as steps in one job, not as parallel matrix jobs. Each account gets one
 active job per board, so matrix jobs just wait on each other (`owner_busy`).
@@ -115,9 +115,10 @@ A run installs the first TBF on that list that the TAB holds, so a position-inde
 `cortex-m4.tbf` from libtock-c runs on every Arm board.
 
 The FPU is on for all four Arm boards, and the templates use it. Rust builds for
-`thumbv7em-none-eabihf` on the F411 and the nRF52840-DK, for `thumbv8m.main-none-eabihf` with
-`-C target-cpu=cortex-m33` on the Pico 2, and with `-C target-cpu=cortex-m7` on the Nucleo-H753ZI.
-C++ adds `-mfloat-abi=softfp` with `-mfpu=fpv4-sp-d16`, or `-mfpu=fpv5-d16` on the Nucleo-H753ZI.
+`thumbv7em-none-eabihf` with `-C target-cpu=cortex-m4` on the F411 and the nRF52840-DK, for
+`thumbv8m.main-none-eabihf` with `-C target-cpu=cortex-m33` on the Pico 2, and with
+`-C target-cpu=cortex-m7` on the Nucleo-H753ZI. C++ builds with `-O3` and `-fno-math-errno`, and
+adds `-mfloat-abi=softfp` with `-mfpu=fpv4-sp-d16`, or `-mfpu=fpv5-d16` on the Nucleo-H753ZI.
 So `f32` runs on the FPU of all four, and `f64` runs in hardware on the Nucleo-H753ZI only. The
 XIAO ESP32-C3 has no FPU.
 
@@ -148,9 +149,9 @@ on each board. These figures are from [hilshare/examples](https://github.com/hil
 
 | Check | nucleo-f411re | raspberry-pi-pico-2 | xiao-esp32c3 | nrf52840-dk | nucleo-h753zi |
 |---|---|---|---|---|---|
-| turn_120_degrees | 1930.33 µs | 1151.27 µs | 33420.20 µs | 3207.56 µs | 379.71 µs |
-| track_200_steps | 5573.21 µs | 2728.50 µs | 62531.36 µs | 10302.09 µs | 757.00 µs |
-| a_star_path_64x64 | 11935.77 µs | 6979.16 µs | 6510.56 µs | 20215.43 µs | 1967.76 µs |
+| turn_120_degrees | 1905.09 µs | 1152.04 µs | 33414.93 µs | 3170.64 µs | 371.27 µs |
+| track_200_steps | 4849.22 µs | 2728.93 µs | 62531.36 µs | 10330.23 µs | 757.00 µs |
+| a_star_path_64x64 | 12570.07 µs | 6979.16 µs | 6510.56 µs | 21304.60 µs | 1967.76 µs |
 
 In your run it looks like this, here with the template's one check:
 
