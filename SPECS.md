@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 19. This document specifies the app file that HILShare accepts, the lines that a board
+Version 20. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -100,7 +100,7 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.6.0 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.7.0 clock_hz=100000000
 ␞HILSHARE_KERNEL_APP_START name=my-app
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
@@ -183,10 +183,10 @@ Each `<statistics>` value is in bytes, unless the field is a count:
 |---|---|
 | `flash` | The flash region of the app, with its header |
 | `ram` | The RAM that the kernel allocated to the app |
-| `stack` | The deepest stack that the kernel saw. The kernel samples the stack pointer at each entry to the kernel: a system call, an interrupt or a fault. Thus, the value is a floor of the peak stack use, not a high-water mark. Absent when the kernel does not know it |
+| `stack` | The deepest stack that the kernel saw. The kernel samples the stack pointer at each entry to the kernel: a system call, an interrupt or a fault. Thus, the value is a floor of the peak stack use, not a high-water mark. A read of the cycle counter isn't an entry here: the trap entry answers it without the kernel. Absent when the kernel does not know it |
 | `heap` | The distance from the heap start to the app break. Absent when the kernel does not know it |
 | `grants` | The kernel memory that the grants of the app used |
-| `syscalls` | The number of system calls |
+| `syscalls` | The number of system calls that the kernel handled. Reads of the cycle counter (command 2 of driver `0x90008`) aren't in it: the trap entry answers them without the kernel |
 | `timeslices` | The number of times that the kernel took the CPU from the app at the end of a timeslice. Kernel 0.6.0 gives the app no timeslice, so the value is 0 |
 
 On the Nucleo-F411RE, the Raspberry Pi Pico 2, the nRF52840-DK and the Nucleo-H753ZI, the kernel reads CFSR, and the `reason` of
@@ -345,8 +345,11 @@ them:
 | `budget_us` | The time limit that the app set for the check, in whole microseconds |
 | `stack_bytes` | The peak stack depth during the check, in bytes, from the stack top. Absent when the app could not measure it |
 
-A read of the cycle counter is a system call. Two reads with no work between them give
-its round trip. HILShare copies these keys and reads none of them. The app sets `status`.
+A read of the cycle counter is a system call, but from kernel 0.7.0 the kernel answers it right
+in its trap entry, with no trip through the kernel loop: from RAM on the four Arm boards, and
+from the flash just after the trap vector on the XIAO ESP32-C3. So the round trip is tens of
+cycles, not thousands. Two reads with no work between them give that round trip. HILShare copies
+these keys and reads none of them. The app sets `status`.
 
 Do not time a section that sleeps with `cycles`. The CPU sleeps in `WFI`, and
 `DBGMCU_CR.DBG_SLEEP` controls whether `CYCCNT` counts in `WFI`. The debug probe sets that
