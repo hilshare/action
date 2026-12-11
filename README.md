@@ -148,9 +148,9 @@ on each board. These figures are from [hilshare/examples](https://github.com/hil
 
 | Check | nucleo-f411re | raspberry-pi-pico-2 | xiao-esp32c3 | nrf52840-dk | nucleo-h753zi |
 |---|---|---|---|---|---|
-| turn_120_degrees | 1965.82 µs | 1152.50 µs | 33463.36 µs | 3234.90 µs | 380.09 µs |
-| track_200_steps | 5530.04 µs | 3626.56 µs | 59489.39 µs | 9981.00 µs | 997.28 µs |
-| a_star_path_64x64 | 11608.94 µs | 6603.84 µs | 6142.18 µs | 19654.85 µs | 1767.58 µs |
+| turn_120_degrees | 1930.40 µs | 1159.56 µs | 33427.36 µs | 3178.01 µs | 380.21 µs |
+| track_200_steps | 5573.92 µs | 2787.79 µs | 62573.11 µs | 10303.64 µs | 758.11 µs |
+| a_star_path_64x64 | 11936.68 µs | 6979.90 µs | 6510.75 µs | 20094.54 µs | 1968.08 µs |
 
 In your run it looks like this, here with the template's one check:
 
