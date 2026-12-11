@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 16. This document specifies the app file that HILShare accepts, the lines that a board
+Version 18. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -26,7 +26,7 @@ checks with no board.
 | The TAB is 16777216 bytes or less, and each member is a file with a correct header and its own name in printable ASCII | | | | | |
 | The package name is 64 bytes or less | | | | | |
 | The protected trailer and the entry point are inside the TBF | | | | | |
-| The TAB holds a TBF of the board | `cortex-m4.tbf` | `rv32imc.0x42100080.0x3FCA0000.tbf` | `cortex-m4.0x10040080.0x20008000.tbf`, else `cortex-m4.tbf` | `cortex-m4.0x00040080.0x20010000.tbf`, else `cortex-m4.tbf` | `cortex-m7.tbf`, else `cortex-m4.tbf` |
+| The TAB holds a TBF of the board | `cortex-m4.0x08040080.0x20008000.tbf`, else `cortex-m4.tbf` | `rv32imc.0x42100080.0x3FCA0000.tbf` | `cortex-m4.0x10040080.0x20008000.tbf`, else `cortex-m4.tbf` | `cortex-m4.0x00040080.0x20010000.tbf`, else `cortex-m4.tbf` | `cortex-m7.tbf`, else `cortex-m4.tbf` |
 | The TBF header is version 2 | | | | | |
 | The header size is 16 bytes or more, and not more than the TBF | | | | | |
 | The header checksum is correct | | | | | |
@@ -52,7 +52,9 @@ libtock-c have fixed addresses.
 A position-independent `cortex-m4.tbf` runs on the Nucleo-F411RE, the Raspberry Pi Pico 2, the
 nRF52840-DK and the Nucleo-H753ZI: the Cortex-M33 and the Cortex-M7 run ARMv7E-M code. A
 libtock-rs `cortex-m4.tbf` for the Nucleo-F411RE has the fixed flash address of that board, so
-preflight refuses it on the other boards. The Nucleo-H753ZI takes `cortex-m7.tbf` first: a build
+preflight refuses it on the other boards. The Nucleo-F411RE takes
+`cortex-m4.0x08040080.0x20008000.tbf` first: a libtock-rs build at its fixed addresses. No other
+board takes that name. The Nucleo-H753ZI takes `cortex-m7.tbf` first: a build
 for the Cortex-M7, with fixed addresses or position-independent.
 
 The Tock loader does not start a TBF that fails one of these checks. Without the checks, such
@@ -334,11 +336,13 @@ them:
 | Key | Meaning |
 |---|---|
 | `cycles` | The cycles of the timed section, net of the round trip of the cycle counter. With several timed runs of a task, their mean |
+| `min_cycles` | The cycles of the fastest timed run, net of the round trip of the cycle counter |
+| `max_cycles` | The cycles of the slowest timed run, net of the round trip of the cycle counter |
 | `us` | `cycles × 1 000 000 / clock_hz`, in microseconds, as a decimal number |
 | `samples` | The count of the timed runs that `cycles` and `us` average |
 | `overhead_us` | The round trip of the cycle counter that the app subtracted, in microseconds |
 | `budget_us` | The time limit that the app set for the check, in whole microseconds |
-| `stack_bytes` | The peak stack depth during the check, in bytes, from the stack top |
+| `stack_bytes` | The peak stack depth during the check, in bytes, from the stack top. Absent when the app could not measure it |
 
 A read of the cycle counter is a system call. Two reads with no work between them give
 its round trip. HILShare copies these keys and reads none of them. The app sets `status`.
@@ -407,6 +411,12 @@ of them applies, HILShare does not install the app.
 
 An app that prints its result and does not exit did not complete the run. A run ends when
 the kernel reports that the process ended.
+
+When a run ends at exit code 6 with no result, the message gives the last 3 lines that the app
+printed after the start marker. HILShare removes the ANSI sequences and the control characters,
+and the spaces at the two ends. It ignores an empty line and a line with the byte `0x1E`. Each
+line has a maximum of 200 characters. The message puts each line in quotes, with `\"` for a quote
+and `\\` for a backslash. The step summary escapes the Markdown and the HTML in the message.
 
 A panic before the boot line is not read, because HILShare reads nothing before the boot
 line. Such a run ends at code 10.
