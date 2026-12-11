@@ -1,6 +1,6 @@
 # The HILShare contract
 
-Version 18. This document specifies the app file that HILShare accepts, the lines that a board
+Version 19. This document specifies the app file that HILShare accepts, the lines that a board
 prints, and the result that HILShare gives for them.
 
 Two sources print on one console. The **kernel** is the Tock kernel that HILShare supplies.
@@ -100,7 +100,7 @@ console from that reset. HILShare keeps no text of the first read, because the a
 before the install printed it. `␞` is the byte `0x1E`.
 
 ```
-␞HILSHARE_KERNEL_BOOT version=0.5.0 clock_hz=100000000
+␞HILSHARE_KERNEL_BOOT version=0.6.0 clock_hz=100000000
 ␞HILSHARE_KERNEL_APP_START name=my-app
 HILSHARE_START_EXECUTION
 HILSHARE_CHECK name=arithmetic status=PASS
@@ -153,7 +153,7 @@ The kernel prints six lines. Each has the byte `0x1E` directly before `HILSHARE_
 | Line | When |
 |---|---|
 | `␞HILSHARE_KERNEL_BOOT version=<v> clock_hz=<hz>` | The kernel booted. This line is mandatory. `<v>` must be the `kernel` value in the board definition. `<hz>` is the CPU clock rate in hertz |
-| `␞HILSHARE_KERNEL_APP_START name=<name>` | The process of the app ran for the first time. The kernel prints this line one time in a boot. The run does not end at this line |
+| `␞HILSHARE_KERNEL_APP_START name=<name>` | The kernel switched to the process of the app for the first time. The kernel prints this line one time in a boot. The run does not end at this line |
 | `␞HILSHARE_KERNEL_APP_EXIT name=<name> code=<code> <statistics>` | The app exited. `code` is the completion code of the app. `code` is absent when the app ended without a completion code |
 | `␞HILSHARE_KERNEL_APP_FAULT name=<name> reason=<reason> addr=<a> pc=<p> <statistics>` | The app faulted, and the kernel stopped it |
 | `␞HILSHARE_KERNEL_APP_NOT_LOADED reason=<reason>` | The loader did not load the app, so no process ran |
@@ -183,11 +183,11 @@ Each `<statistics>` value is in bytes, unless the field is a count:
 |---|---|
 | `flash` | The flash region of the app, with its header |
 | `ram` | The RAM that the kernel allocated to the app |
-| `stack` | The deepest stack that the kernel saw. The kernel samples the stack pointer at system calls. Thus, the value is a floor of the peak stack use, not a high-water mark. Absent when the kernel does not know it |
+| `stack` | The deepest stack that the kernel saw. The kernel samples the stack pointer at each entry to the kernel: a system call, an interrupt or a fault. Thus, the value is a floor of the peak stack use, not a high-water mark. Absent when the kernel does not know it |
 | `heap` | The distance from the heap start to the app break. Absent when the kernel does not know it |
 | `grants` | The kernel memory that the grants of the app used |
 | `syscalls` | The number of system calls |
-| `timeslices` | The number of times that the app used its full timeslice: 100 ms, and 40 ms on the Nucleo-H753ZI |
+| `timeslices` | The number of times that the kernel took the CPU from the app at the end of a timeslice. Kernel 0.6.0 gives the app no timeslice, so the value is 0 |
 
 On the Nucleo-F411RE, the Raspberry Pi Pico 2, the nRF52840-DK and the Nucleo-H753ZI, the kernel reads CFSR, and the `reason` of
 `HILSHARE_KERNEL_APP_FAULT` is one of these values. A
@@ -286,7 +286,8 @@ approximately 71.6 minutes. TIMER0 stops while the debugger halts the core (`DBG
 the cycle counter does.
 
 On the nRF52840-DK, the alarm counts the ticks at 8388608 hertz, so the count wraps after
-approximately 512 seconds.
+approximately 512 seconds. The RTC counts at 32768 hertz, and the driver scales each count to
+256 ticks. Thus, the count moves in steps of 256 ticks, approximately 30.5 µs.
 
 On the Nucleo-H753ZI, TIM2 counts the ticks at 1000000 hertz, so the count wraps after
 approximately 71.6 minutes.
@@ -394,9 +395,11 @@ looks for the board. For all other runs, HILShare tests these conditions in this
 | No exit line before the time limit, a start marker and no result | 6 | no |
 | No exit line before the time limit, after a result | 6 | no |
 
-The start line is `HILSHARE_KERNEL_APP_START`. It shows that the process ran. Thus, an app
-that printed no start marker before the time limit had its chance, and a new attempt gives the
-same result. A kernel before version 0.4.0 prints no start line.
+The start line is `HILSHARE_KERNEL_APP_START`. It shows that the kernel started the process.
+Kernel 0.6.0 prints it before the first switch to the process, so an app that makes no system
+call also has it. Thus, an app that printed no start marker before the time limit had its
+chance, and a new attempt gives the same result. A kernel before version 0.4.0 prints no start
+line.
 
 A row with a new attempt starts the next attempt. When the last attempt also ends at such a row,
 the run ends at exit code 8. A run with one attempt keeps the code of its row.

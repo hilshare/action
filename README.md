@@ -44,7 +44,7 @@ knows your account from the sign-in token that GitHub gives the job.
 Give the HILShare step a job of its own, with just `contents: read` and `id-token: write`. Then
 the sign-in token can't reach a step that holds your other secrets. If you'd rather pick when
 you get action updates, pin a full commit SHA instead of `@v1`, like
-`hilshare/action@<sha> # v1.10.0`.
+`hilshare/action@<sha> # v1.10.1`.
 
 Got several TABs? Run them as steps in one job, not as parallel matrix jobs. Each account gets one
 active job per board, so matrix jobs just wait on each other (`owner_busy`).
@@ -84,21 +84,21 @@ I connected it to GitHub Actions so you can natively add it as a simple CI step 
 | `nrf52840-dk` | Cortex-M4F at 64 MHz | Single precision |
 | `nucleo-h753zi` | Cortex-M7 at 400 MHz | Double precision |
 
-The templates turn the single-precision FPU on for the four Arm boards, and the XIAO does its float
-math in software. The details below have the rest.
+The templates turn the FPU on for the four Arm boards, with double precision on the
+Nucleo-H753ZI, and the XIAO does its float math in software. The details below have the rest.
 
 <details>
 <summary>Caches, RAM, build names and the FPU of each board</summary>
 
-| Board | Core and clock | FPU | Caches | Timeslice | Most RAM for an app |
-|---|---|---|---|---|---|
-| `nucleo-f411re` | Cortex-M4F at 100 MHz | On, single precision | Flash prefetch, instruction cache and data cache on | 100 ms | 64408 bytes |
-| `raspberry-pi-pico-2` | Cortex-M33 at 150 MHz | On, single precision | XIP cache on: code runs from external flash | 100 ms | 498552 bytes |
-| `xiao-esp32c3` | RV32IMC at 160 MHz | None | Instruction cache on: code runs from external flash | 100 ms | 256448 bytes |
-| `nrf52840-dk` | Cortex-M4F at 64 MHz | On, single precision | Instruction cache on | 100 ms | 129944 bytes |
-| `nucleo-h753zi` | Cortex-M7 at 400 MHz | On, double precision | Instruction cache and data cache on | 40 ms | 64184 bytes |
+| Board | Core and clock | FPU | Caches | Most RAM for an app |
+|---|---|---|---|---|
+| `nucleo-f411re` | Cortex-M4F at 100 MHz | On, single precision | Flash prefetch, instruction cache and data cache on | 64408 bytes |
+| `raspberry-pi-pico-2` | Cortex-M33 at 150 MHz | On, single precision | XIP cache on: code runs from external flash | 498552 bytes |
+| `xiao-esp32c3` | RV32IMC at 160 MHz | None | Instruction cache on: code runs from external flash | 256448 bytes |
+| `nrf52840-dk` | Cortex-M4F at 64 MHz | On, single precision | Instruction cache on | 129944 bytes |
+| `nucleo-h753zi` | Cortex-M7 at 400 MHz | On, double precision | Instruction cache and data cache on | 64184 bytes |
 
-The timeslice is the time that the app runs before the kernel takes the CPU for a short time.
+Your app runs with no timeslice, so the kernel never takes the CPU from it on a timer.
 "Most RAM for an app" is the largest `minimum_ram_size` that the board takes.
 
 Each board takes one TBF name, or a list in order:
@@ -114,11 +114,12 @@ Each board takes one TBF name, or a list in order:
 A run installs the first TBF on that list that the TAB holds, so a position-independent
 `cortex-m4.tbf` from libtock-c runs on every Arm board.
 
-The FPU is on for all four Arm boards, and the templates use it: Rust builds for
-`thumbv7em-none-eabihf`, and C++ adds `-mfloat-abi=softfp -mfpu=fpv4-sp-d16`. That's single
-precision, so `f64` stays in software. The Nucleo-H753ZI's FPU does double precision too: a C or
-C++ app built with `-mfloat-abi=softfp -mfpu=fpv5-d16` runs `f64` in hardware. The XIAO ESP32-C3
-has no FPU.
+The FPU is on for all four Arm boards, and the templates use it. Rust builds for
+`thumbv7em-none-eabihf` on the F411 and the nRF52840-DK, for `thumbv8m.main-none-eabihf` with
+`-C target-cpu=cortex-m33` on the Pico 2, and with `-C target-cpu=cortex-m7` on the Nucleo-H753ZI.
+C++ adds `-mfloat-abi=softfp` with `-mfpu=fpv4-sp-d16`, or `-mfpu=fpv5-d16` on the Nucleo-H753ZI.
+So `f32` runs on the FPU of all four, and `f64` runs in hardware on the Nucleo-H753ZI only. The
+XIAO ESP32-C3 has no FPU.
 
 </details>
 
